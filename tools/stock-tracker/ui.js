@@ -198,6 +198,7 @@ export class StockTrackerUI {
     });
 
     const cfg = store.getConfig();
+    this._latestPriceStatusMap = state?.stock?.priceStatusMap || {};
     const updatedTs = state?.stock?.priceUpdatedAt || cfg.lastSyncAt;
     const lastSyncText = updatedTs
       ? new Date(updatedTs).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
@@ -649,7 +650,7 @@ export class StockTrackerUI {
             ${holdings.map((r) => {
               const sym = r['代號'];
               const symKey = String(sym || '').trim().toUpperCase();
-              const priceMeta = state?.stock?.priceStatusMap?.[symKey] || null;
+              const priceMeta = this._latestPriceStatusMap?.[symKey] || null;
               let priceStatusHtml = '';
               if (priceMeta?.status === 'updated' && priceMeta.updatedAt) {
                 const hhmm = new Date(priceMeta.updatedAt).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
