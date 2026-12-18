@@ -1063,14 +1063,32 @@ export const StockCore = {
     await Promise.allSettled(tasks);
 
     let updatedCount = 0;
-    if (priceMap.size > 0 && storeInstance && typeof storeInstance.getState === 'function') {
-      const curState = storeInstance.getState();
-      const list = curState?.stock?.overview || [];
+    const refreshedAt = new Date().toISOString();
+    const curState = storeInstance && typeof storeInstance.getState === 'function' ? storeInstance.getState() : null;
+    if (curState && curState.stock) {
+      const prevStatusMap = (curState.stock.priceStatusMap && typeof curState.stock.priceStatusMap === 'object')
+        ? { ...curState.stock.priceStatusMap }
+        : {};
+      const failedSet = new Set(failedSymbols);
+      const list = curState.stock.overview || [];
       for (const row of list) {
         const rawSym = String(row['代號'] || '').trim().toUpperCase();
+        if (!rawSym) continue;
         const hit = priceMap.get(rawSym);
-        if (!hit) continue;
+        if (!hit) {
+          if (failedSet.has(rawSym)) {
+            prevStatusMap[rawSym] = {
+              status: 'failed',
+              updatedAt: prevStatusMap[rawSym]?.updatedAt || null,
+              attemptedAt: refreshedAt,
+              price: toNum(row['現價(原幣)'], 0),
+              reason: '行情 API 未回傳報價，維持原價'
+            };
+          }
+          continue;
+        }
 
+        const prevPrice = toNum(row['現價(原幣)'], 0);
         const shares = toNum(row['剩餘股數'], 0);
         const market = String(row['市場'] || '').trim().toUpperCase();
         const isTw = market === 'TW' || /^\d{4,6}[A-Z]?$/.test(rawSym.replace(/\.TW$/i, ''));
@@ -1094,11 +1112,19 @@ export const StockCore = {
         row['未實現(USD)'] = String(unrealizedUsd);
         row['未實現(TWD)'] = String(Math.round(unrealizedTwd));
         row['報酬率'] = String(roiRatio);
+        prevStatusMap[rawSym] = {
+          status: 'updated',
+          updatedAt: refreshedAt,
+          attemptedAt: refreshedAt,
+          prevPrice,
+          price: hit.price
+        };
         updatedCount += 1;
       }
-      curState.stock.priceUpdatedAt = new Date().toISOString();
-      if (typeof storeInstance._persistState === 'function') storeInstance._persistState();
-      if (typeof storeInstance._notify === 'function') storeInstance._notify('price-refresh');
+      curState.stock.priceStatusMap = prevStatusMap;
+      if (updatedCount > 0) {
+        curState.stock.priceUpdatedAt = refreshedAt;
+      }
     }
 
     let sheetSynced = false;
@@ -1136,6 +1162,19 @@ export const StockCore = {
           sheetError = err?.message || '雲端寫回失敗';
         }
       }
+    }
+
+    if (curState && curState.stock) {
+      curState.stock.lastPriceRefreshSummary = {
+        updatedCount,
+        totalCount: tasks.length,
+        failedSymbols: [...failedSymbols],
+        refreshedAt,
+        sheetSynced,
+        sheetError
+      };
+      if (typeof storeInstance._persistState === 'function') storeInstance._persistState();
+      if (typeof storeInstance._notify === 'function') storeInstance._notify('price-refresh');
     }
 
     return {

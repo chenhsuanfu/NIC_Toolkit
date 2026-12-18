@@ -202,11 +202,22 @@ export class StockTrackerUI {
     const lastSyncText = updatedTs
       ? new Date(updatedTs).toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })
       : '尚未同步';
+    const refreshSum = state?.stock?.lastPriceRefreshSummary || null;
+    const refreshBadgeHtml = refreshSum
+      ? (() => {
+          const failList = Array.isArray(refreshSum.failedSymbols) ? refreshSum.failedSymbols : [];
+          const failTitle = failList.length ? `未更新代號：${failList.join(', ')}` : '全部標的皆已成功取得最新報價';
+          const pillCls = failList.length === 0 ? 'pill-emerald' : (refreshSum.updatedCount > 0 ? 'pill-amber' : 'pill-rose');
+          const failText = failList.length > 0 ? ` · ${failList.length} 檔未更新` : '';
+          return `<span class="pill ${pillCls}" style="margin-left:8px; font-size:11px; cursor:help;" title="${failTitle}">上次刷新：${refreshSum.updatedCount}/${refreshSum.totalCount} 檔成功${failText}</span>`;
+        })()
+      : '';
 
     container.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
-        <div class="text-muted" style="font-size:12px;">
-          最後更新：<strong class="font-mono">${lastSyncText}</strong>${state?.stock?.priceUpdatedAt ? '（已套用 FinMind 最新收盤價）' : '（Google Sheets 快照）'}
+        <div class="text-muted" style="font-size:12px; display:flex; align-items:center; flex-wrap:wrap; gap:4px;">
+          <span>最後更新：<strong class="font-mono">${lastSyncText}</strong>${state?.stock?.priceUpdatedAt ? '（已套用 FinMind 最新收盤價）' : '（Google Sheets 快照）'}</span>
+          ${refreshBadgeHtml}
         </div>
         <button type="button" class="btn btn-ghost btn-sm" id="btn-force-refresh-prices">
           🔄 強制刷新現價
@@ -637,6 +648,16 @@ export class StockTrackerUI {
           <tbody>
             ${holdings.map((r) => {
               const sym = r['代號'];
+              const symKey = String(sym || '').trim().toUpperCase();
+              const priceMeta = state?.stock?.priceStatusMap?.[symKey] || null;
+              let priceStatusHtml = '';
+              if (priceMeta?.status === 'updated' && priceMeta.updatedAt) {
+                const hhmm = new Date(priceMeta.updatedAt).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+                const prevNote = Number.isFinite(priceMeta.prevPrice) && priceMeta.prevPrice > 0 ? `前次：${fmtDec(priceMeta.prevPrice)} → ` : '';
+                priceStatusHtml = `<div style="font-size:10px; color:var(--accent-emerald); line-height:1.2; margin-top:2px;" title="${prevNote}最新：${fmtDec(priceMeta.price)}（${hhmm} 更新）">✓ ${hhmm}</div>`;
+              } else if (priceMeta?.status === 'failed') {
+                priceStatusHtml = `<div style="font-size:10px; color:var(--accent-amber); line-height:1.2; margin-top:2px;" title="${priceMeta.reason || '未取得新報價，維持原價'}">⚠ 未更新</div>`;
+              }
               const isSelected = this.selectedSymbol === sym;
               const pnl = toNum(r['未實現(TWD)'], 0);
               const roi = toRatio(r['報酬率']);
@@ -653,7 +674,10 @@ export class StockTrackerUI {
                   <td><span class="pill">${r['類型'] || '-'}</span></td>
                   <td class="font-mono" style="text-align:right;">${fmtDec(r['剩餘股數'], 0)}</td>
                   <td class="font-mono text-muted" style="text-align:right;">${fmtDec(r['平均成本(原幣)'])}</td>
-                  <td class="font-mono" style="text-align:right; font-weight:600;">${fmtDec(r['現價(原幣)'])}</td>
+                  <td class="font-mono" style="text-align:right; font-weight:600;">
+                    <div>${fmtDec(r['現價(原幣)'])}</div>
+                    ${priceStatusHtml}
+                  </td>
                   <td class="font-mono mask-amount" style="text-align:right; font-weight:700;">$${fmtInt(r['市值(TWD)'])}</td>
                   <td class="font-mono mask-amount ${cls}" style="text-align:right; font-weight:700;">${sign}$${fmtInt(pnl)}</td>
                   <td style="text-align:right;"><span class="pill ${pnl >= 0 ? 'pill-emerald' : 'pill-rose'}">${pnl >= 0 ? '▲ ' : '▼ '}${fmtPct(roi)}</span></td>

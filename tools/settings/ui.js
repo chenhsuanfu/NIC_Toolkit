@@ -147,11 +147,22 @@ export class SettingsUI {
       cfgForm.addEventListener('submit', (e) => {
         e.preventDefault();
         const fd = new FormData(cfgForm);
-        store.saveConfig({
+        const res = store.saveConfig({
           mode: fd.get('mode'),
           gasUrl: String(fd.get('gasUrl') || '').trim(),
           apiToken: String(fd.get('apiToken') || '').trim()
         });
+        if (res && !res.ok) {
+          showToast(`⚠️ 設定儲存失敗：${res.error || '無法寫入本機儲存空間'}`);
+          return;
+        }
+        try {
+          if (window.location.search && window.location.search.includes('pair=')) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('pair');
+            window.history.replaceState({}, document.title, url.toString());
+          }
+        } catch (_) {}
         showToast('✅ 已儲存運作模式與連線設定！');
         this.render(container, store.getState(), store, showToast);
       });
@@ -161,11 +172,15 @@ export class SettingsUI {
     if (pairBtn) {
       pairBtn.addEventListener('click', () => {
         const fd = new FormData(cfgForm);
-        store.saveConfig({
+        const res = store.saveConfig({
           mode: fd.get('mode'),
           gasUrl: String(fd.get('gasUrl') || '').trim(),
           apiToken: String(fd.get('apiToken') || '').trim()
         });
+        if (res && !res.ok) {
+          showToast(`⚠️ 設定儲存失敗：${res.error || '無法寫入本機儲存空間'}`);
+          return;
+        }
         this.pairingUrl = GasApiClient.generatePairingUrl();
         showToast('📱 已產生 iPhone 一鍵配對連結！');
         this.render(container, store.getState(), store, showToast);

@@ -4,6 +4,9 @@ const STORAGE_KEY = 'nic_toolkit_state_v1';
 const CONFIG_KEY = 'nic_toolkit_config_v1';
 const QUEUE_KEY = 'nic_toolkit_sync_queue_v1';
 const COOKIE_CFG_KEY = 'nic_tk_cfg';
+const IDB_NAME = 'nic_toolkit_db_v1';
+const IDB_STORE = 'kv';
+const IDB_CFG_KEY = 'config';
 
 class LocalFirstStore {
   constructor() {
@@ -108,28 +111,121 @@ class LocalFirstStore {
 
   saveConfig(partial) {
     const prevMode = this.config?.mode;
-    this.config = { ...this.config, ...partial };
+    const isConnectionUpdate = partial && (
+      Object.prototype.hasOwnProperty.call(partial, 'mode') ||
+      Object.prototype.hasOwnProperty.call(partial, 'gasUrl') ||
+      Object.prototype.hasOwnProperty.call(partial, 'apiToken')
+    );
+    const nextConfig = { ...this.config, ...partial };
+    if (isConnectionUpdate) {
+      nextConfig.updatedAt = new Date().toISOString();
+    }
+    this.config = nextConfig;
+
+    let lsOk = true;
+    let lsError = null;
     try {
-      localStorage.setItem(CONFIG_KEY, JSON.stringify(this.config));
-    } catch (_) {}
+      const serialized = JSON.stringify(this.config);
+      localStorage.setItem(CONFIG_KEY, serialized);
+      const verify = localStorage.getItem(CONFIG_KEY);
+      if (verify !== serialized) {
+        lsOk = false;
+        lsError = 'localStorage 寫入驗證失敗';
+      }
+    } catch (err) {
+      lsOk = false;
+      lsError = err?.message || 'localStorage 寫入失敗（可能空間已滿或無痕模式限制）';
+    }
+
     try {
       if (this.config.gasUrl) {
         const cookiePayload = encodeURIComponent(JSON.stringify({
           mode: this.config.mode,
           gasUrl: this.config.gasUrl,
-          apiToken: this.config.apiToken
+          apiToken: this.config.apiToken,
+          updatedAt: this.config.updatedAt || null
         }));
         document.cookie = `${COOKIE_CFG_KEY}=${cookiePayload}; max-age=31536000; path=/; SameSite=Lax`;
       }
     } catch (_) {}
+
+    this._saveConfigToIdb(this.config);
     this._notify('config');
     if (prevMode !== 'cloud' && this.config.mode === 'cloud' && this.syncQueue.length > 0) {
       this._scheduleAutoPush(300);
     }
+    return { ok: lsOk, error: lsError };
+  }
+
+  _openIdb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    return new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (_) {
+        resolve(null);
+      }
+    });
+  }
+
+  async _saveConfigToIdb(cfg) {
+    const db = await this._openIdb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readwrite');
+        tx.objectStore(IDB_STORE).put(cfg, IDB_CFG_KEY);
+        tx.oncomplete = () => { db.close(); resolve(true); };
+        tx.onerror = () => { db.close(); resolve(false); };
+      } catch (_) {
+        try { db.close(); } catch (_) {}
+        resolve(false);
+      }
+    });
+  }
+
+  async _loadConfigFromIdb() {
+    const db = await this._openIdb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(IDB_STORE, 'readonly');
+        const req = tx.objectStore(IDB_STORE).get(IDB_CFG_KEY);
+        req.onsuccess = () => {
+          const val = req.result || null;
+          db.close();
+          resolve(val);
+        };
+        req.onerror = () => { db.close(); resolve(null); };
+      } catch (_) {
+        try { db.close(); } catch (_) {}
+        resolve(null);
+      }
+    });
   }
 
   async init() {
     if (this.initialized) return this.state;
+
+    // 0. If localStorage/cookie lost credentials, try restoring from IndexedDB backup
+    if (!this.config?.gasUrl || !this.config?.apiToken) {
+      const idbCfg = await this._loadConfigFromIdb();
+      if (idbCfg && idbCfg.gasUrl && idbCfg.apiToken) {
+        this.config = { ...this.config, ...idbCfg };
+        try {
+          localStorage.setItem(CONFIG_KEY, JSON.stringify(this.config));
+        } catch (_) {}
+        this._notify('config');
+      }
+    }
 
     // 1. Check URL for 1-click iPhone pairing payload (?pair=...)
     this._checkUrlPairing();
@@ -448,11 +544,16 @@ class LocalFirstStore {
         }
         if (decoded.gasUrl || decoded.apiToken || decoded.radar) {
           if (decoded.gasUrl || decoded.apiToken) {
-            this.saveConfig({
-              gasUrl: decoded.gasUrl || '',
-              apiToken: decoded.apiToken || '',
-              mode: decoded.mode || 'cloud'
-            });
+            const hasLocalManualConfig = Boolean(this.config?.gasUrl && this.config?.apiToken && this.config?.updatedAt);
+            const isSameAppliedPair = this.config?.lastAppliedPair === pairCode;
+            if (!hasLocalManualConfig || !isSameAppliedPair) {
+              this.saveConfig({
+                gasUrl: decoded.gasUrl || '',
+                apiToken: decoded.apiToken || '',
+                mode: decoded.mode || 'cloud',
+                lastAppliedPair: pairCode
+              });
+            }
           }
           // Only strip URL in standalone mode so iOS Safari "Add to Home Screen" keeps ?pair=...
           const isStandalone = window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
