@@ -1370,6 +1370,146 @@ export const GoodStockCore = {
       items: ranked.slice(0, limit),
       allItems: ranked
     };
+  },
+
+  /**
+   * 讀取本機 TWSE 減碼行動雷達最新大盤風險狀態（若無資料則回傳 neutral）
+   */
+  getTwseMacroRisk() {
+    try {
+      if (typeof localStorage === 'undefined') return { level: 'neutral', label: '尚無大盤資料', detail: '未偵測到 TWSE 雷達快取' };
+      const raw = localStorage.getItem('nic_twse_radar_v1');
+      if (!raw) return { level: 'neutral', label: '尚無大盤資料', detail: '可先開啟 TWSE 減碼行動雷達同步最新大盤狀態' };
+      const parsed = JSON.parse(raw);
+      const last = parsed?.lastSignal || parsed?.latestStatus || null;
+      const riskLevel = String(last?.level || parsed?.riskLevel || '').toUpperCase();
+      if (riskLevel === 'RED' || riskLevel === 'HIGH' || riskLevel === 'REDUCE') {
+        return { level: 'risk', label: '大盤高風險', detail: last?.summary || 'TWSE 雷達亮紅燈，建議縮減買進比例並提高減碼警覺' };
+      }
+      if (riskLevel === 'AMBER' || riskLevel === 'WARN' || riskLevel === 'MEDIUM') {
+        return { level: 'warn', label: '大盤警戒', detail: last?.summary || 'TWSE 雷達呈黃燈警戒，操作宜分批' };
+      }
+      return { level: 'ok', label: '大盤正常', detail: last?.summary || 'TWSE 雷達未觸發系統性減碼警戒' };
+    } catch (_) {
+      return { level: 'neutral', label: '尚無大盤資料', detail: '讀取 TWSE 雷達狀態略過' };
+    }
+  },
+
+  /**
+   * 個股 5 因子四段式買賣建議（基本面估值 × 動能 × 大盤濾網）
+   * 回傳：{ action: 'BUY'|'HOLD'|'CAUTION'|'REDUCE', label, shortLabel, tone, summary, checks, macroRisk }
+   */
+  evaluateTradeAction(stock, options = {}) {
+    const sixAvg = toNum(stock?.sixEval?.current?.avgScore, 0);
+    const deltaQoQ = toNum(stock?.sixEval?.deltaQoQ, 0);
+    const landmines = stock?.landmines || { hitCount: 0, items: [] };
+    const fatalSet = this.FATAL_LANDMINE_KEYS instanceof Set
+      ? this.FATAL_LANDMINE_KEYS
+      : new Set(['netLoss', 'fcfNegative', 'opMarginDrop', 'revPlunge']);
+    const fatalHits = (landmines.items || []).filter((it) => it.hit && fatalSet.has(it.key)).length;
+    const hitCount = toNum(landmines.hitCount, 0);
+
+    const pe = toNum(stock?.rankInfo?.metrics?.pe ?? stock?.pe, 0);
+    const peerPe = toNum(stock?.rankInfo?.metrics?.peerPe ?? options.peerPe, 15);
+    const peg = toNum(stock?.rankInfo?.metrics?.peg ?? stock?.peg, 0);
+    const latestRevYoY = toNum(stock?.latestRevYoY, 0);
+    const chg5d = toNum(stock?.change5dPct, 0);
+    const chg1m = toNum(stock?.change1mPct, 0);
+    const macroRisk = options.macroRisk || this.getTwseMacroRisk();
+
+    // 1. 體質（六大指標 + 地雷）
+    let qualityStatus = 'ok';
+    let qualityDetail = `六大 ${sixAvg.toFixed(2)}（季 ${deltaQoQ >= 0 ? '+' : ''}${deltaQoQ.toFixed(2)}），${hitCount} 項地雷`;
+    if (fatalHits > 0 || sixAvg < 2.2 || deltaQoQ <= -0.6) {
+      qualityStatus = 'risk';
+    } else if (hitCount >= 2 || sixAvg < 2.8 || deltaQoQ < 0) {
+      qualityStatus = 'warn';
+    }
+
+    // 2. 估值（PE vs 同業 + PEG）
+    let valStatus = 'ok';
+    let valDetail = pe > 0
+      ? `PE ${pe.toFixed(1)}（同業 ${peerPe.toFixed(1)}）${peg > 0 ? `，PEG ${peg.toFixed(2)}` : ''}`
+      : '尚無有效 PE 資料';
+    if (pe > 0 && ((peerPe > 0 && pe > peerPe * 1.45) || peg > 2.0)) {
+      valStatus = 'risk';
+    } else if (pe > 0 && ((peerPe > 0 && pe > peerPe * 1.15) || peg > 1.3)) {
+      valStatus = 'warn';
+    }
+
+    // 3. 營收動能
+    let revStatus = 'ok';
+    let revDetail = `最新月營收 YoY ${latestRevYoY >= 0 ? '+' : ''}${latestRevYoY.toFixed(1)}%`;
+    if (latestRevYoY <= -10) {
+      revStatus = 'risk';
+    } else if (latestRevYoY < 5) {
+      revStatus = 'warn';
+    }
+
+    // 4. 短線動能
+    let momStatus = 'ok';
+    let momDetail = `近5日 ${chg5d >= 0 ? '+' : ''}${chg5d.toFixed(1)}% · 近1月 ${chg1m >= 0 ? '+' : ''}${chg1m.toFixed(1)}%`;
+    if (chg1m <= -12 || (chg5d <= -6 && chg1m < 0)) {
+      momStatus = 'risk';
+    } else if (chg5d < -3 || chg1m < -5) {
+      momStatus = 'warn';
+    }
+
+    // 5. 大盤濾網
+    const macroStatus = macroRisk.level === 'risk' ? 'risk' : (macroRisk.level === 'warn' ? 'warn' : 'ok');
+
+    const checks = [
+      { key: 'quality', label: '體質', status: qualityStatus, detail: qualityDetail },
+      { key: 'valuation', label: '估值', status: valStatus, detail: valDetail },
+      { key: 'revenue', label: '營收', status: revStatus, detail: revDetail },
+      { key: 'momentum', label: '動能', status: momStatus, detail: momDetail },
+      { key: 'macro', label: '大盤', status: macroStatus, detail: macroRisk.detail }
+    ];
+
+    const stockRisks = [qualityStatus, valStatus, revStatus, momStatus].filter((s) => s === 'risk').length;
+    const stockWarns = [qualityStatus, valStatus, revStatus, momStatus].filter((s) => s === 'warn').length;
+
+    let action = 'HOLD';
+    let label = '🔵 續抱觀察';
+    let shortLabel = '續抱';
+    let tone = 'blue';
+    let summary = '體質與動能尚穩，維持既有部位並持續追蹤月營收';
+
+    if (fatalHits > 0 || qualityStatus === 'risk' || (revStatus === 'risk' && momStatus === 'risk') || stockRisks >= 2) {
+      action = 'REDUCE';
+      label = '🔴 分批減碼';
+      shortLabel = '減碼';
+      tone = 'rose';
+      summary = fatalHits > 0
+        ? `觸發 ${fatalHits} 項致命財務地雷，建議優先控管風險分批減碼`
+        : '基本面體質或營收與動能同步轉弱，建議分批降倉控管回撤';
+    } else if (valStatus === 'risk' || momStatus === 'risk' || revStatus === 'risk' || stockWarns >= 3 || (macroStatus === 'risk' && stockWarns >= 2)) {
+      action = 'CAUTION';
+      label = '🟠 警戒不追';
+      shortLabel = '警戒';
+      tone = 'amber';
+      summary = valStatus === 'risk'
+        ? '估值顯著高於同業區間，暫停追高並留意拉回風險'
+        : '短線動能或營收出現雜音，暫停加碼並緊盯下月數據';
+    } else if (qualityStatus === 'ok' && valStatus === 'ok' && revStatus === 'ok' && momStatus !== 'risk') {
+      action = 'BUY';
+      label = '🟢 分批買進';
+      shortLabel = '買進';
+      tone = 'emerald';
+      summary = macroStatus === 'risk'
+        ? '個股體質優且估值合理，但大盤偏高風險，建議小額分批布局'
+        : '體質優、估值合理且營收動能向上，適合分批布局';
+    }
+
+    return {
+      action,
+      label,
+      shortLabel,
+      tone,
+      summary,
+      checks,
+      macroRisk
+    };
   }
 };
 
@@ -1389,6 +1529,7 @@ agentBridge.registerModule('goodstock', {
         doubleArrow: stock.doubleArrow,
         sixEval: stock.sixEval,
         landmines: stock.landmines,
+        tradeAction: GoodStockCore.evaluateTradeAction(stock),
         growth: GoodStockCore.computeGrowthAnalysis(stock),
         target1Y: GoodStockCore.estimateTargetPrices(stock, { horizon: 1 }),
         target3Y: GoodStockCore.estimateTargetPrices(stock, { horizon: 3 })

@@ -588,6 +588,11 @@ export class GoodStockUI {
                     </td>
                     <td>
                       <span class="pill ${tagClass(ri.tag.tone)}" style="font-size:11px; white-space:nowrap;">${ri.tag.label}</span>
+                      ${(() => {
+                        const ta = GoodStockCore.evaluateTradeAction(s);
+                        const cls = ta.tone === 'emerald' ? 'pill-emerald' : ta.tone === 'rose' ? 'pill-rose' : ta.tone === 'amber' ? 'pill-amber' : 'pill-blue';
+                        return `<div style="margin-top:4px;"><span class="pill ${cls}" style="font-size:10px; white-space:nowrap; cursor:help;" title="${ta.summary}">${ta.label}</span></div>`;
+                      })()}
                     </td>
                     <td class="font-mono" style="text-align:right;">
                       <div style="font-size:16px; font-weight:800;" class="${ri.totalScore >= 75 ? 'text-emerald' : ''}">${fmtFixed(ri.totalScore, 1)}</div>
@@ -601,6 +606,7 @@ export class GoodStockUI {
                     <td class="font-mono" style="text-align:right;">
                       <div style="font-weight:700;">${fmtNum(s.price, 1)}</div>
                       <div class="text-muted" style="font-size:11px;">PE ${fmtFixed(m.pe, 1)} / ${fmtFixed(m.peerPe, 1)}</div>
+                      ${this._formatStockFreshnessMini(s)}
                     </td>
                     <td class="font-mono ${m.peg <= 1.0 ? 'text-emerald' : ''}" style="text-align:right; font-weight:700;">
                       ${fmtFixed(m.peg, 2)}
@@ -1309,6 +1315,9 @@ export class GoodStockUI {
         </div>
 
         <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:10px; padding:8px 10px; border-radius:8px; background:var(--bg-elevated, rgba(255,255,255,0.03)); font-size:12px;">
+          <span class="pill ${stock.priceUpdatedAt ? 'pill-emerald' : ''}">
+            🕒 股價更新：${this._formatStockTimestamp(stock.priceUpdatedAt)}
+          </span>
           <span class="pill ${disc.revNeedsUpdate ? 'pill-rose' : ''}">
             📅 營收：已收錄 ${disc.latestRevYm} ${disc.revNeedsUpdate ? '· 🔔 新營收可更新' : `· 下次公布 ${disc.nextRevDeadline} (剩 ${disc.revDaysLeft} 天)`}
           </span>
@@ -1316,6 +1325,8 @@ export class GoodStockUI {
             📊 季報：已收錄 ${disc.latestQ} ${disc.qNeedsUpdate ? `· 🔔 ${disc.expectedQ} 待更新` : `· 下季 ${disc.nextQ} ${disc.nextQDeadline} 前 (剩 ${disc.qDaysLeft} 天)`}
           </span>
         </div>
+
+        ${this._renderTradeActionBar(stock)}
 
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border-color);">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -1646,6 +1657,72 @@ export class GoodStockUI {
     `;
   }
 
+  _renderTradeActionBar(stock) {
+    const ta = GoodStockCore.evaluateTradeAction(stock);
+    const pillCls = ta.tone === 'emerald' ? 'pill-emerald' : ta.tone === 'rose' ? 'pill-rose' : ta.tone === 'amber' ? 'pill-amber' : 'pill-blue';
+    const borderCol = ta.tone === 'emerald'
+      ? 'rgba(16,185,129,0.35)'
+      : ta.tone === 'rose'
+        ? 'rgba(244,63,94,0.4)'
+        : ta.tone === 'amber'
+          ? 'rgba(245,158,11,0.35)'
+          : 'rgba(56,189,248,0.3)';
+    const dotColor = (st) => (st === 'ok' ? '#10b981' : st === 'risk' ? '#f43f5e' : '#f59e0b');
+    const dotIcon = (st) => (st === 'ok' ? '●' : st === 'risk' ? '▲' : '◆');
+    return `
+      <details style="margin-top:10px; border:1px solid ${borderCol}; border-radius:10px; background:var(--bg-subtle); padding:8px 12px;">
+        <summary style="list-style:none; cursor:pointer; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="pill ${pillCls}" style="font-size:12px; font-weight:800; padding:4px 10px;">${ta.label}</span>
+            <span style="font-size:12.5px; font-weight:600; color:var(--text-primary);">${ta.summary}</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+            ${ta.checks.map((c) => `
+              <span class="pill" style="font-size:10.5px; padding:2px 7px; border-color:${dotColor(c.status)}55;" title="${c.detail}">
+                <span style="color:${dotColor(c.status)}; margin-right:3px;">${dotIcon(c.status)}</span>${c.label}
+              </span>
+            `).join('')}
+            <span class="text-muted" style="font-size:11px; margin-left:4px;">明細 ▾</span>
+          </div>
+        </summary>
+        <div style="margin-top:10px; padding-top:10px; border-top:1px solid var(--border-color); display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px; font-size:12px;">
+          ${ta.checks.map((c) => `
+            <div style="padding:6px 8px; border-radius:6px; background:var(--bg-card); border-left:3px solid ${dotColor(c.status)};">
+              <div style="font-weight:700; margin-bottom:2px;">${c.label}</div>
+              <div class="text-muted" style="font-size:11.5px;">${c.detail}</div>
+            </div>
+          `).join('')}
+        </div>
+        <div class="text-muted" style="font-size:11px; margin-top:8px;">
+          ※ 量化規則輔助檢核（非投資建議或獲利保證）；進出場請搭配個人部位控管與風險承受度。
+        </div>
+      </details>
+    `;
+  }
+
+  _formatStockTimestamp(ts) {
+    if (!ts) return '內建快照';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return String(ts).slice(0, 16);
+    return d.toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+
+  _formatStockFreshnessMini(stock) {
+    const tsText = this._formatStockTimestamp(stock?.priceUpdatedAt);
+    const q = stock?.latestQuarter || (Array.isArray(stock?.quarters) && stock.quarters.length ? stock.quarters[stock.quarters.length - 1].q : '-');
+    const ym = stock?.latestRevYm || (Array.isArray(stock?.monthlyRevenues) && stock.monthlyRevenues.length ? stock.monthlyRevenues[stock.monthlyRevenues.length - 1].ym : '-');
+    const title = `股價更新：${tsText}｜最新財報：${q}｜最新營收：${ym}`;
+    const color = stock?.priceUpdatedAt ? 'var(--accent-emerald, #10b981)' : 'var(--text-muted)';
+    return `<div style="font-size:10px; color:${color}; line-height:1.25; margin-top:2px; cursor:help;" title="${title}">🕒 ${tsText}</div>`;
+  }
+
+  _formatStockFreshnessFull(stock) {
+    const tsText = this._formatStockTimestamp(stock?.priceUpdatedAt);
+    const q = stock?.latestQuarter || (Array.isArray(stock?.quarters) && stock.quarters.length ? stock.quarters[stock.quarters.length - 1].q : '-');
+    const ym = stock?.latestRevYm || (Array.isArray(stock?.monthlyRevenues) && stock.monthlyRevenues.length ? stock.monthlyRevenues[stock.monthlyRevenues.length - 1].ym : '-');
+    return `🕒 股價更新：${tsText} · 財報：${q} · 營收：${ym}`;
+  }
+
   _renderPkMain(state, universe) {
     const pk = GoodStockCore.compareDualStocks(state, this.pkCodeA, this.pkCodeB);
     const { stockA, stockB, priceSeries, quarterSeries, revenueSeries } = pk;
@@ -1669,12 +1746,14 @@ export class GoodStockUI {
             <select class="form-select" id="pk-select-a">
               ${universe.map((s) => `<option value="${s.code}" ${s.code === stockA.code ? 'selected' : ''}>${s.code} ${s.name} (${s.industry} · $${s.price})</option>`).join('')}
             </select>
+            <div class="text-muted font-mono" style="font-size:11px; margin-top:4px;">${this._formatStockFreshnessFull(stockA)}</div>
           </div>
           <div class="form-group">
             <label class="form-label">股票 ② (橘線 / 橘柱)</label>
             <select class="form-select" id="pk-select-b">
               ${universe.map((s) => `<option value="${s.code}" ${s.code === stockB.code ? 'selected' : ''}>${s.code} ${s.name} (${s.industry} · $${s.price})</option>`).join('')}
             </select>
+            <div class="text-muted font-mono" style="font-size:11px; margin-top:4px;">${this._formatStockFreshnessFull(stockB)}</div>
           </div>
         </div>
       </div>

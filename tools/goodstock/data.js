@@ -1174,26 +1174,43 @@ export const GOODSTOCK_SEED_DB = [
 ];
 
 export const GoodStockData = {
+  _attachFreshnessMeta(stock, livePrices) {
+    const merged = { ...stock };
+    const lp = livePrices[merged.code];
+    if (lp) {
+      if (lp.price > 0) merged.price = lp.price;
+      if (lp.change5dPct !== undefined) merged.change5dPct = lp.change5dPct;
+      if (lp.change10dPct !== undefined) merged.change10dPct = lp.change10dPct;
+      if (lp.change1mPct !== undefined) merged.change1mPct = lp.change1mPct;
+      if (lp.volumeLots !== undefined) merged.volumeLots = lp.volumeLots;
+      if (lp.updatedAt) merged.priceUpdatedAt = lp.updatedAt;
+    }
+    if (!merged.priceUpdatedAt && merged.syncedAt) {
+      merged.priceUpdatedAt = merged.syncedAt;
+    }
+    if (!merged.latestQuarter && Array.isArray(merged.quarters) && merged.quarters.length > 0) {
+      merged.latestQuarter = merged.quarters[merged.quarters.length - 1].q || null;
+    }
+    if (!merged.latestRevYm && Array.isArray(merged.monthlyRevenues) && merged.monthlyRevenues.length > 0) {
+      merged.latestRevYm = merged.monthlyRevenues[merged.monthlyRevenues.length - 1].ym || null;
+    }
+    return merged;
+  },
+
   getAllStocks() {
     const customMap = this._loadCustomMap();
     const livePrices = this._loadLivePrices();
 
+    const seen = new Set();
     const list = GOODSTOCK_SEED_DB.map((item) => {
-      const merged = customMap[item.code] ? { ...item, ...customMap[item.code] } : { ...item };
-      if (livePrices[merged.code]) {
-        const lp = livePrices[merged.code];
-        if (lp.price > 0) merged.price = lp.price;
-        if (lp.change5dPct !== undefined) merged.change5dPct = lp.change5dPct;
-        if (lp.change10dPct !== undefined) merged.change10dPct = lp.change10dPct;
-        if (lp.change1mPct !== undefined) merged.change1mPct = lp.change1mPct;
-        if (lp.volumeLots !== undefined) merged.volumeLots = lp.volumeLots;
-      }
-      return merged;
+      seen.add(item.code);
+      const base = customMap[item.code] ? { ...item, ...customMap[item.code] } : item;
+      return this._attachFreshnessMeta(base, livePrices);
     });
 
     for (const code of Object.keys(customMap)) {
-      if (!list.some((s) => s.code === code)) {
-        list.push(customMap[code]);
+      if (!seen.has(code)) {
+        list.push(this._attachFreshnessMeta(customMap[code], livePrices));
       }
     }
     return list;
