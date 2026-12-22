@@ -102,11 +102,15 @@ export class GoodStockUI {
     this.strongFilters = {
       scope: 'ALL',
       minPrice: 50,
+      minOpMargin: 0,
       minVolumeLots: 100,
-      lookbackDays: 5,
-      minGainPct: 6,
-      requireVolSurge: true,
-      minVolSurgePct: 25
+      cond1Days: 5,
+      cond1GainPct: 20,
+      cond2Days: 3,
+      cond2PrevDays: 10,
+      cond2VolSurgePct: 50,
+      cond3Days: '',
+      cond3GainPct: ''
     };
 
     this.finFilters = {
@@ -135,18 +139,21 @@ export class GoodStockUI {
 
     this.trendFilters = {
       scope: 'ALL',
-      trendDays: 10,
-      minMovePct: 10,
-      breakLowDays: 0
+      moveDays: 20,
+      moveDir: 'UP',
+      movePct: 30,
+      breakoutDays: 20,
+      breakoutDir: 'HIGH',
+      maFilter: 'ALL'
     };
 
     this.newHighFilters = {
       scope: 'ALL',
-      revHighMonths: 12,
-      opHighQuarters: 4,
-      epsHighQuarters: 4,
-      priceHighDays: 60,
-      volHighDays: 0
+      revHighMonths: 3,
+      opHighQuarters: 3,
+      epsHighQuarters: 3,
+      priceHighDays: 20,
+      volHighDays: 5
     };
   }
 
@@ -941,47 +948,96 @@ export class GoodStockUI {
 
   _renderStrongScreener(state) {
     const f = this.strongFilters;
+    const c1Days = Number(f.cond1Days) > 0 ? Number(f.cond1Days) : 5;
     const rawResults = GoodStockCore.screenStocks(state, 'strong', f);
-    const results = this._sortResults('strong', rawResults, f.lookbackDays);
+    const results = this._sortResults('strong', rawResults, c1Days);
     this.lastScreenerCodes = results.map((s) => s.code);
     const visible = results.slice(0, this.pageLimit.strong || 50);
 
+    const condParts = [];
+    if (f.cond1Days !== '' && f.cond1GainPct !== '') condParts.push(`過去 ${f.cond1Days} 日漲幅 ≥ ${f.cond1GainPct}%`);
+    if (f.cond2Days !== '' && f.cond2PrevDays !== '' && f.cond2VolSurgePct !== '') condParts.push(`近 ${f.cond2Days} 日均量 ≥ 前 ${f.cond2PrevDays} 日均量 +${f.cond2VolSurgePct}%`);
+    if (f.cond3Days !== '' && f.cond3GainPct !== '') condParts.push(`過去 ${f.cond3Days} 日漲幅 ≥ ${f.cond3GainPct}%`);
+    const thParts = [];
+    if (f.minPrice !== '') thParts.push(`股價 ≥ ${f.minPrice}`);
+    if (f.minOpMargin !== '') thParts.push(`營業利益率 ≥ ${f.minOpMargin}%`);
+    if (f.minVolumeLots !== '') thParts.push(`成交量 ≥ ${f.minVolumeLots} 張`);
+    const summaryText = [condParts.join(' 且 '), thParts.join('、')].filter(Boolean).join('，且 ') || '未設定篩選條件（顯示全市場）';
+
+    const topChart = results.slice(0, 20);
+    const maxGain = Math.max(1, ...topChart.map((s) => Math.abs(Number(s.strongCond1Gain ?? s.change5dPct ?? 0))));
+
+    const inlineInput = (id, val, w = 72) => `<input type="number" class="form-input font-mono" id="${id}" value="${val ?? ''}" step="any" style="width:${w}px; display:inline-block; padding:4px 8px; text-align:center;" />`;
+
     return `
       <div class="card" style="margin-bottom:14px;">
-        <div class="form-grid">
-          <div class="form-group">
-            <label class="form-label">觀察交易日數</label>
-            <select class="form-select" id="strong-days">
-              <option value="5" ${Number(f.lookbackDays) === 5 ? 'selected' : ''}>過去 5 個交易日</option>
-              <option value="10" ${Number(f.lookbackDays) === 10 ? 'selected' : ''}>過去 10 個交易日</option>
-            </select>
+        <div style="display:flex; flex-direction:column; gap:10px; font-size:13px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill">門檻</span>
+            <span>股價 ≥</span> ${inlineInput('strong-min-price', f.minPrice, 72)}
+            <span>且 最近一季營業利益率 ≥</span> ${inlineInput('strong-min-op', f.minOpMargin, 64)} <span>%</span>
+            <span>成交量 ≥</span> ${inlineInput('strong-min-vol', f.minVolumeLots, 76)} <span>張</span>
           </div>
-          <div class="form-group">
-            <label class="form-label">區間漲幅超過 (%)</label>
-            <input type="number" class="form-input font-mono" id="strong-min-gain" value="${f.minGainPct}" step="1" />
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件一</span>
+            <span>過去</span> ${inlineInput('strong-c1-days', f.cond1Days, 64)} <span>個交易日，漲幅超過</span> ${inlineInput('strong-c1-gain', f.cond1GainPct, 68)} <span>%</span>
           </div>
-          <div class="form-group">
-            <label class="form-label">5日均量較30日均量放大 (%)</label>
-            <input type="number" class="form-input font-mono" id="strong-vol-surge" value="${f.minVolSurgePct}" step="5" />
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件二</span>
+            <span>過去</span> ${inlineInput('strong-c2-days', f.cond2Days, 64)} <span>個交易日，成交量漲幅超過前</span> ${inlineInput('strong-c2-prev', f.cond2PrevDays, 64)} <span>個交易日均量</span> ${inlineInput('strong-c2-surge', f.cond2VolSurgePct, 68)} <span>%</span>
           </div>
-          <div class="form-group">
-            <label class="form-label">最低股價門檻 (元)</label>
-            <input type="number" class="form-input font-mono" id="strong-min-price" value="${f.minPrice}" step="10" />
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件三</span>
+            <span>過去</span> ${inlineInput('strong-c3-days', f.cond3Days, 64)} <span>個交易日，漲幅超過</span> ${inlineInput('strong-c3-gain', f.cond3GainPct, 68)} <span>%</span>
+            <span class="text-muted" style="font-size:12px;">（留空表示不套用）</span>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:4px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-strong-apply">🔍 重新掃描</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-strong-preset="DEFAULT">預設條件</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-strong-preset="ADVANCED">進階預設</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-strong-preset="CLEAR">清除條件</button>
           </div>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-header">
-          <div class="card-title">近期強勢股結果（共 ${results.length} 檔）</div>
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">近期強勢股篩選結果</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">${summaryText}</div>
+          </div>
+          <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">${results.length} 家</span>
         </div>
+
+        ${topChart.length > 0 ? `
+          <div id="strong-rank-chart" style="margin-bottom:16px; padding:12px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:10px;">
+            <div style="font-size:12.5px; font-weight:700; text-align:center; margin-bottom:10px;">${c1Days}日漲幅排名（共 ${results.length} 家${results.length > 20 ? '，顯示前 20 名' : ''}）</div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              ${topChart.map((s) => {
+                const g = Number(s.strongCond1Gain ?? s.change5dPct ?? 0);
+                const wPct = Math.max(4, Math.min(100, (Math.abs(g) / maxGain) * 100));
+                const barColor = g >= 0 ? 'rgba(244,63,94,0.72)' : 'rgba(16,185,129,0.72)';
+                return `
+                  <div style="display:grid; grid-template-columns:110px 1fr 68px; align-items:center; gap:8px; font-size:12px;">
+                    <a href="javascript:void(0)" data-open-stock="${s.code}" class="font-mono" style="color:var(--text-primary); text-decoration:none; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${s.code} ${s.name}</a>
+                    <div style="height:14px; background:rgba(148,163,184,0.12); border-radius:4px; overflow:hidden;">
+                      <div style="height:100%; width:${wPct.toFixed(1)}%; background:${barColor}; border-radius:4px;"></div>
+                    </div>
+                    <span class="font-mono ${pctToneClass(g)}" style="text-align:right; font-weight:700;">${fmtSignedPct(g, 2)}</span>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        ` : ''}
+
         <div class="table-wrap">
           <table class="data-table">
             <thead>
               <tr>
                 ${this._sortTh('strong', 'code', '代號 / 名稱', 'asc', 'left')}
                 ${this._sortTh('strong', 'industry', '產業', 'asc', 'left')}
-                ${this._sortTh('strong', 'gain', `${f.lookbackDays}日漲幅`, 'desc', 'right')}
+                ${this._sortTh('strong', 'gain', `${c1Days}日漲幅`, 'desc', 'right')}
                 ${this._sortTh('strong', 'price', '股價', 'desc', 'right')}
                 ${this._sortTh('strong', 'pe', '本益比', 'asc', 'right')}
                 ${this._sortTh('strong', 'change1mPct', '月漲幅', 'desc', 'right')}
@@ -995,7 +1051,7 @@ export class GoodStockUI {
             </thead>
             <tbody>
               ${visible.map((s) => {
-                const gain = f.lookbackDays >= 10 ? s.change10dPct : s.change5dPct;
+                const gain = s.strongCond1Gain ?? s.change5dPct;
                 return `
                   <tr>
                     <td><a href="javascript:void(0)" data-open-stock="${s.code}" class="font-mono" style="color:var(--accent-blue); font-weight:700; text-decoration:none;">${s.code} ${s.name}</a></td>
@@ -1122,25 +1178,66 @@ export class GoodStockUI {
     const results = this._sortResults('trend', rawResults);
     this.lastScreenerCodes = results.map((s) => s.code);
 
+    const condParts = [];
+    if (f.moveDays !== '' && f.movePct !== '') {
+      condParts.push(`股價在 ${f.moveDays} 日內 ${f.moveDir === 'DOWN' ? '下跌' : '上漲'} 幅度超過 ${f.movePct}%`);
+    }
+    if (f.breakoutDays !== '') {
+      condParts.push(`股價創 ${f.breakoutDays} 個交易日 ${f.breakoutDir === 'LOW' ? '新低' : '新高'}`);
+    }
+    if (f.maFilter === 'BULL') condParts.push('均線多頭排列 (10日≥20日≥60日)');
+    if (f.maFilter === 'BEAR') condParts.push('均線空頭排列 (10日≤20日≤60日)');
+    const summaryText = condParts.join(' 且 ') || '未設定篩選條件（顯示全市場）';
+
+    const inlineInput = (id, val, w = 72) => `<input type="number" class="form-input font-mono" id="${id}" value="${val ?? ''}" step="any" style="width:${w}px; display:inline-block; padding:4px 8px; text-align:center;" />`;
+
     return `
       <div class="card" style="margin-bottom:14px;">
-        <div class="form-grid">
-          <div class="form-group">
-            <label class="form-label">觀察交易日數 (N 日)</label>
-            <select class="form-select" id="trend-days">
-              <option value="5" ${Number(f.trendDays) === 5 ? 'selected' : ''}>近 5 個交易日</option>
-              <option value="10" ${Number(f.trendDays) === 10 ? 'selected' : ''}>近 10 個交易日</option>
-              <option value="20" ${Number(f.trendDays) === 20 ? 'selected' : ''}>近 20 個交易日</option>
+        <div style="display:flex; flex-direction:column; gap:10px; font-size:13px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件一</span>
+            <span>股價在</span> ${inlineInput('trend-days', f.moveDays, 68)} <span>日內</span>
+            <select class="form-select" id="trend-move-dir" style="width:auto; display:inline-block; padding:4px 10px;">
+              <option value="UP" ${f.moveDir !== 'DOWN' ? 'selected' : ''}>上漲</option>
+              <option value="DOWN" ${f.moveDir === 'DOWN' ? 'selected' : ''}>下跌</option>
+            </select>
+            <span>幅度超過</span> ${inlineInput('trend-move', f.movePct, 68)} <span>%</span>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件二</span>
+            <span>股價 創</span> ${inlineInput('trend-breakout-days', f.breakoutDays, 68)} <span>個交易日</span>
+            <select class="form-select" id="trend-breakout-dir" style="width:auto; display:inline-block; padding:4px 10px;">
+              <option value="HIGH" ${f.breakoutDir !== 'LOW' ? 'selected' : ''}>新高</option>
+              <option value="LOW" ${f.breakoutDir === 'LOW' ? 'selected' : ''}>新低</option>
             </select>
           </div>
-          <div class="form-group">
-            <label class="form-label">區間漲跌幅超過 X (%)</label>
-            <input type="number" class="form-input font-mono" id="trend-move" value="${f.minMovePct}" />
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件三</span>
+            <span>均線</span>
+            <select class="form-select" id="trend-ma-filter" style="width:auto; display:inline-block; padding:4px 10px;">
+              <option value="ALL" ${f.maFilter === 'ALL' ? 'selected' : ''}>不限制</option>
+              <option value="BULL" ${f.maFilter === 'BULL' ? 'selected' : ''}>多頭 (10日≥月線20≥季線60)</option>
+              <option value="BEAR" ${f.maFilter === 'BEAR' ? 'selected' : ''}>空頭 (10日≤月線20≤季線60)</option>
+            </select>
+            <span class="text-muted" style="font-size:12px;">多頭 = 10日≥月線(20)≥季線(60)；空頭反之</span>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:4px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-trend-apply">🔍 開始篩選</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-trend-preset="DEFAULT">預設條件</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-trend-preset="CLEAR">清除條件</button>
+            <span class="text-muted" style="font-size:12px;">多個條件皆填時須同時符合，欄位留空表示不套用該條件。</span>
           </div>
         </div>
       </div>
 
       <div class="card">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">趨勢選股篩選結果</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">使用條件：${summaryText}</div>
+          </div>
+          <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">${results.length} 家</span>
+        </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -1148,31 +1245,28 @@ export class GoodStockUI {
                 ${this._sortTh('trend', 'code', '代號 / 名稱', 'asc', 'left')}
                 ${this._sortTh('trend', 'industry', '產業', 'asc', 'left')}
                 ${this._sortTh('trend', 'price', '股價', 'desc', 'right')}
-                ${this._sortTh('trend', 'change5dPct', '5日漲幅', 'desc', 'right')}
-                ${this._sortTh('trend', 'change10dPct', '10日漲幅', 'desc', 'right')}
-                ${this._sortTh('trend', 'change20dPct', '20日漲幅', 'desc', 'right')}
+                ${this._sortTh('trend', 'pe', '本益比', 'asc', 'right')}
+                ${this._sortTh('trend', 'change20dPct', '月漲幅', 'desc', 'right')}
+                ${this._sortTh('trend', 'volumeLots', '成交量', 'desc', 'right')}
                 ${this._sortTh('trend', 'latestOpMargin', '營益率', 'desc', 'right')}
                 ${this._sortTh('trend', 'latestEps', 'EPS', 'desc', 'right')}
                 ${this._sortTh('trend', 'latestRevYoY', '營收年增', 'desc', 'right')}
-                ${this._sortTh('trend', 'avgScore', '六大總分 (較前季)', 'desc', 'right')}
+                ${this._sortTh('trend', 'doubleArrow', '雙箭頭', 'desc', 'right')}
               </tr>
             </thead>
             <tbody>
-              ${results.map((s) => `
+              ${results.slice(0, 100).map((s) => `
                 <tr>
                   <td><a href="javascript:void(0)" data-open-stock="${s.code}" class="font-mono" style="color:var(--accent-blue); font-weight:700; text-decoration:none;">${s.code} ${s.name}</a></td>
                   <td class="text-muted">${s.industry}</td>
-                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtNum(s.price, 1)}</td>
-                  <td class="font-mono ${pctToneClass(s.change5dPct)}" style="text-align:right;">${fmtSignedPct(s.change5dPct, 2)}</td>
-                  <td class="font-mono ${pctToneClass(s.change10dPct)}" style="text-align:right; font-weight:700;">${fmtSignedPct(s.change10dPct, 2)}</td>
-                  <td class="font-mono ${pctToneClass(s.change20dPct)}" style="text-align:right;">${fmtSignedPct(s.change20dPct, 2)}</td>
-                  <td class="font-mono" style="text-align:right;">${fmtFixed(s.latestOpMargin, 2, '%')}</td>
+                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtNum(s.price, 2)}</td>
+                  <td class="font-mono" style="text-align:right;">${fmtFixed(s.pe, 1)}</td>
+                  <td class="font-mono ${pctToneClass(s.trendMovePct ?? s.change20dPct)}" style="text-align:right; font-weight:700;">${fmtSignedPct(s.trendMovePct ?? s.change20dPct, 2)}</td>
+                  <td class="font-mono" style="text-align:right;">${fmtInt(s.volumeLots)}</td>
+                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(s.latestOpMargin, 2, '%')}</td>
                   <td class="font-mono" style="text-align:right;">${fmtFixed(s.latestEps, 2)}</td>
                   <td class="font-mono ${pctToneClass(s.latestRevYoY)}" style="text-align:right;">${fmtSignedPct(s.latestRevYoY, 2)}</td>
-                  <td class="font-mono" style="text-align:right;">
-                    <span style="font-weight:700;">${fmtFixed(s.sixEval?.current?.avgScore, 2)}</span>
-                    ${this._renderDeltaBadge(s.sixEval?.deltaQoQ)}
-                  </td>
+                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(s.doubleArrow, 2, '%')}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -1188,33 +1282,56 @@ export class GoodStockUI {
     const results = this._sortResults('newhigh', rawResults);
     this.lastScreenerCodes = results.map((s) => s.code);
 
+    const condParts = [];
+    if (Number(f.revHighMonths) > 0) condParts.push(`營收創 ${f.revHighMonths} 個月新高`);
+    if (Number(f.opHighQuarters) > 0) condParts.push(`營業利益率創 ${f.opHighQuarters} 季新高`);
+    if (Number(f.epsHighQuarters) > 0) condParts.push(`EPS 創 ${f.epsHighQuarters} 季新高`);
+    if (Number(f.priceHighDays) > 0) condParts.push(`股價創 ${f.priceHighDays} 個交易日新高`);
+    if (Number(f.volHighDays) > 0) condParts.push(`成交量創 ${f.volHighDays} 個交易日新高`);
+    const summaryText = condParts.join(' 且 ') || '未設定篩選條件（顯示全市場）';
+
+    const inlineInput = (id, val, w = 68) => `<input type="number" class="form-input font-mono" id="${id}" value="${val ?? ''}" min="0" step="1" style="width:${w}px; display:inline-block; padding:4px 8px; text-align:center;" />`;
+
     return `
       <div class="card" style="margin-bottom:14px;">
-        <div class="form-grid">
-          <div class="form-group">
-            <label class="form-label">營收創 N 個月新高</label>
-            <input type="number" class="form-input font-mono" id="nh-rev" value="${f.revHighMonths}" />
+        <div style="display:flex; flex-direction:column; gap:10px; font-size:13px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件一</span>
+            <span>營收創</span> ${inlineInput('nh-rev', f.revHighMonths)} <span>個月新高</span>
           </div>
-          <div class="form-group">
-            <label class="form-label">營業利益率創 N 季新高</label>
-            <input type="number" class="form-input font-mono" id="nh-op" value="${f.opHighQuarters}" />
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件二</span>
+            <span>營業利益率創</span> ${inlineInput('nh-op', f.opHighQuarters)} <span>季新高</span>
           </div>
-          <div class="form-group">
-            <label class="form-label">EPS 創 N 季新高</label>
-            <input type="number" class="form-input font-mono" id="nh-eps" value="${f.epsHighQuarters}" />
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件三</span>
+            <span>EPS 創</span> ${inlineInput('nh-eps', f.epsHighQuarters)} <span>季新高</span>
           </div>
-          <div class="form-group">
-            <label class="form-label">股價創 N 日新高</label>
-            <input type="number" class="form-input font-mono" id="nh-price" value="${f.priceHighDays}" />
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件四</span>
+            <span>股價創</span> ${inlineInput('nh-price', f.priceHighDays)} <span>個交易日新高</span>
           </div>
-          <div class="form-group">
-            <label class="form-label">成交量創 N 日新高</label>
-            <input type="number" class="form-input font-mono" id="nh-vol" value="${f.volHighDays}" />
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue);">條件五</span>
+            <span>成交量創</span> ${inlineInput('nh-vol', f.volHighDays)} <span>個交易日新高</span>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:4px;">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-nh-apply">🔍 開始篩選</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-nh-preset="DEFAULT">預設條件</button>
+            <button type="button" class="btn btn-ghost btn-sm" data-nh-preset="CLEAR">清除條件</button>
+            <span class="text-muted" style="font-size:12px;">多個條件皆填時須同時符合，欄位留空表示不套用該條件。</span>
           </div>
         </div>
       </div>
 
       <div class="card">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">創新高選股篩選結果</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">使用條件：${summaryText}</div>
+          </div>
+          <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">${results.length} 家</span>
+        </div>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -1226,22 +1343,24 @@ export class GoodStockUI {
                 <th style="text-align:right;">營益率創高(季)</th>
                 <th style="text-align:right;">EPS創高(季)</th>
                 <th style="text-align:right;">股價創高(日)</th>
+                <th style="text-align:right;">成交量創高(日)</th>
+                ${this._sortTh('newhigh', 'latestOpMargin', '營益率', 'desc', 'right')}
                 ${this._sortTh('newhigh', 'doubleArrow', '雙箭頭', 'desc', 'right')}
-                ${this._sortTh('newhigh', 'avgScore', '六大總分', 'desc', 'right')}
               </tr>
             </thead>
             <tbody>
-              ${results.map((s) => `
+              ${results.slice(0, 100).map((s) => `
                 <tr>
                   <td><a href="javascript:void(0)" data-open-stock="${s.code}" class="font-mono" style="color:var(--accent-blue); font-weight:700; text-decoration:none;">${s.code} ${s.name}</a></td>
                   <td class="text-muted">${s.industry}</td>
-                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtNum(s.price, 1)}</td>
-                  <td style="text-align:right;"><span class="pill pill-emerald">${s.revNewHighMonths} 個月新高</span></td>
-                  <td style="text-align:right;"><span class="pill">${s.opMarginNewHighQuarters} 季新高</span></td>
-                  <td style="text-align:right;"><span class="pill">${s.epsNewHighQuarters} 季新高</span></td>
-                  <td style="text-align:right;"><span class="pill">${s.priceNewHighDays} 日新高</span></td>
-                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(s.doubleArrow, 1, '%')}</td>
-                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(s.sixEval?.current?.avgScore, 2)}</td>
+                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtNum(s.price, 2)}</td>
+                  <td style="text-align:right;"><span class="pill pill-emerald">${s.revNewHighMonths} 個月</span></td>
+                  <td style="text-align:right;"><span class="pill">${s.opMarginNewHighQuarters} 季</span></td>
+                  <td style="text-align:right;"><span class="pill">${s.epsNewHighQuarters} 季</span></td>
+                  <td style="text-align:right;"><span class="pill">${s.priceNewHighDays} 日</span></td>
+                  <td style="text-align:right;"><span class="pill">${s.volNewHighDays} 日</span></td>
+                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(s.latestOpMargin, 2, '%')}</td>
+                  <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(s.doubleArrow, 2, '%')}</td>
                 </tr>
               `).join('')}
             </tbody>
@@ -2320,10 +2439,47 @@ export class GoodStockUI {
     bindSelect('six-min-inv', this.sixFilters, 'minInvScore', 'six');
     bindSelect('six-min-fcf', this.sixFilters, 'minFcfScore', 'six');
 
-    bindSelect('strong-days', this.strongFilters, 'lookbackDays');
-    bindSelect('strong-min-gain', this.strongFilters, 'minGainPct');
-    bindSelect('strong-vol-surge', this.strongFilters, 'minVolSurgePct');
     bindSelect('strong-min-price', this.strongFilters, 'minPrice');
+    bindSelect('strong-min-op', this.strongFilters, 'minOpMargin');
+    bindSelect('strong-min-vol', this.strongFilters, 'minVolumeLots');
+    bindSelect('strong-c1-days', this.strongFilters, 'cond1Days');
+    bindSelect('strong-c1-gain', this.strongFilters, 'cond1GainPct');
+    bindSelect('strong-c2-days', this.strongFilters, 'cond2Days');
+    bindSelect('strong-c2-prev', this.strongFilters, 'cond2PrevDays');
+    bindSelect('strong-c2-surge', this.strongFilters, 'cond2VolSurgePct');
+    bindSelect('strong-c3-days', this.strongFilters, 'cond3Days');
+    bindSelect('strong-c3-gain', this.strongFilters, 'cond3GainPct');
+
+    const strongApply = container.querySelector('#btn-strong-apply');
+    if (strongApply) strongApply.addEventListener('click', () => rerender());
+    container.querySelectorAll('[data-strong-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.getAttribute('data-strong-preset');
+        if (p === 'DEFAULT') {
+          Object.assign(this.strongFilters, {
+            minPrice: 50, minOpMargin: 0, minVolumeLots: 100,
+            cond1Days: 5, cond1GainPct: 20,
+            cond2Days: 3, cond2PrevDays: 10, cond2VolSurgePct: 50,
+            cond3Days: '', cond3GainPct: ''
+          });
+        } else if (p === 'ADVANCED') {
+          Object.assign(this.strongFilters, {
+            minPrice: 50, minOpMargin: 10, minVolumeLots: 500,
+            cond1Days: 5, cond1GainPct: 15,
+            cond2Days: 3, cond2PrevDays: 10, cond2VolSurgePct: 80,
+            cond3Days: 20, cond3GainPct: 25
+          });
+        } else if (p === 'CLEAR') {
+          Object.assign(this.strongFilters, {
+            minPrice: '', minOpMargin: '', minVolumeLots: '',
+            cond1Days: '', cond1GainPct: '',
+            cond2Days: '', cond2PrevDays: '', cond2VolSurgePct: '',
+            cond3Days: '', cond3GainPct: ''
+          });
+        }
+        rerender();
+      });
+    });
 
     container.querySelectorAll('[data-fin-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -2363,13 +2519,58 @@ export class GoodStockUI {
     bindSelect('fin-min-arrow', this.finFilters, 'minDoubleArrow', 'fin');
     bindSelect('fin-max-arrow', this.finFilters, 'maxDoubleArrow', 'fin');
 
-    bindSelect('trend-days', this.trendFilters, 'trendDays');
-    bindSelect('trend-move', this.trendFilters, 'minMovePct');
+    bindSelect('trend-days', this.trendFilters, 'moveDays');
+    bindSelect('trend-move-dir', this.trendFilters, 'moveDir');
+    bindSelect('trend-move', this.trendFilters, 'movePct');
+    bindSelect('trend-breakout-days', this.trendFilters, 'breakoutDays');
+    bindSelect('trend-breakout-dir', this.trendFilters, 'breakoutDir');
+    bindSelect('trend-ma-filter', this.trendFilters, 'maFilter');
+
+    const trendApply = container.querySelector('#btn-trend-apply');
+    if (trendApply) trendApply.addEventListener('click', () => rerender());
+    container.querySelectorAll('[data-trend-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.getAttribute('data-trend-preset');
+        if (p === 'DEFAULT') {
+          Object.assign(this.trendFilters, {
+            moveDays: 20, moveDir: 'UP', movePct: 30,
+            breakoutDays: 20, breakoutDir: 'HIGH', maFilter: 'ALL'
+          });
+        } else if (p === 'CLEAR') {
+          Object.assign(this.trendFilters, {
+            moveDays: '', moveDir: 'UP', movePct: '',
+            breakoutDays: '', breakoutDir: 'HIGH', maFilter: 'ALL'
+          });
+        }
+        rerender();
+      });
+    });
+
     bindSelect('nh-rev', this.newHighFilters, 'revHighMonths');
     bindSelect('nh-op', this.newHighFilters, 'opHighQuarters');
     bindSelect('nh-eps', this.newHighFilters, 'epsHighQuarters');
     bindSelect('nh-price', this.newHighFilters, 'priceHighDays');
     bindSelect('nh-vol', this.newHighFilters, 'volHighDays');
+
+    const nhApply = container.querySelector('#btn-nh-apply');
+    if (nhApply) nhApply.addEventListener('click', () => rerender());
+    container.querySelectorAll('[data-nh-preset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const p = btn.getAttribute('data-nh-preset');
+        if (p === 'DEFAULT') {
+          Object.assign(this.newHighFilters, {
+            revHighMonths: 3, opHighQuarters: 3, epsHighQuarters: 3,
+            priceHighDays: 20, volHighDays: 5
+          });
+        } else if (p === 'CLEAR') {
+          Object.assign(this.newHighFilters, {
+            revHighMonths: '', opHighQuarters: '', epsHighQuarters: '',
+            priceHighDays: '', volHighDays: ''
+          });
+        }
+        rerender();
+      });
+    });
 
     container.querySelectorAll('[data-gs-info-sec]').forEach((btn) => {
       btn.addEventListener('click', () => {

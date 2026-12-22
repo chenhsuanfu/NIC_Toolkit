@@ -195,6 +195,36 @@ def main():
             print(f"[Warn] Could not load existing index: {exc}")
 
     stocks_map = {}
+    today_date_str = datetime.now().strftime("%Y-%m-%d")
+
+    def append_daily_pv(prev_obj: dict, price_val: float, vol_lots: int) -> dict:
+        prices = list(prev_obj.get("recentPrices") or [])
+        vols = list(prev_obj.get("recentVolumes") or [])
+        last_dt = str(prev_obj.get("lastPriceDate") or "")
+        if last_dt == today_date_str and prices:
+            prices[-1] = round(price_val, 2)
+            if vols:
+                vols[-1] = vol_lots
+            else:
+                vols.append(vol_lots)
+        else:
+            prices.append(round(price_val, 2))
+            vols.append(vol_lots)
+        prices = prices[-65:]
+        vols = vols[-65:]
+        out = {
+            "recentPrices": prices,
+            "recentVolumes": vols,
+            "volumeLots": vol_lots,
+            "lastPriceDate": today_date_str
+        }
+        if len(prices) >= 10:
+            out["ma10"] = round(sum(prices[-10:]) / 10.0, 2)
+        if len(prices) >= 20:
+            out["ma20"] = round(sum(prices[-20:]) / 20.0, 2)
+        if len(prices) >= 60:
+            out["ma60"] = round(sum(prices[-60:]) / 60.0, 2)
+        return out
 
     # 1. Refresh all TWSE + TPEx prices & valuation via free official OpenAPIs
     for r in fetch_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL"):
@@ -202,9 +232,12 @@ def main():
         price = to_float(r.get("ClosingPrice"), 0)
         if not re.match(r"^\d{4}$", code) or not price or price <= 0:
             continue
+        vol_shares = to_float(r.get("TradeVolume"), 0) or 0
+        vol_lots = int(round(vol_shares / 1000.0))
         prev = prev_map.get(code, {})
         stocks_map[code] = {
             **prev,
+            **append_daily_pv(prev, price, vol_lots),
             "code": code,
             "name": str(r.get("Name", "")).strip(),
             "market": "TWSE",
@@ -236,9 +269,12 @@ def main():
             price = to_float(r.get("Close"), 0)
             if not re.match(r"^\d{4}$", code) or not price or price <= 0:
                 continue
+            vol_shares = to_float(r.get("TradingShares"), 0) or 0
+            vol_lots = int(round(vol_shares / 1000.0))
             prev = prev_map.get(code, {})
             stocks_map[code] = {
                 **prev,
+                **append_daily_pv(prev, price, vol_lots),
                 "code": code,
                 "name": str(r.get("CompanyName", "")).strip(),
                 "market": "TPEx",

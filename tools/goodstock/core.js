@@ -134,6 +134,12 @@ export const GoodStockCore = {
             peBands: [12, 16, 20],
             monthlyRevenues: Array.isArray(u.monthlyRevenues) ? u.monthlyRevenues : [],
             quarters: Array.isArray(u.quarters) ? u.quarters : [],
+            recentPrices: Array.isArray(u.recentPrices) ? u.recentPrices : [],
+            recentVolumes: Array.isArray(u.recentVolumes) ? u.recentVolumes : [],
+            volumeLots: u.volumeLots ?? 0,
+            ma10: u.ma10 ?? null,
+            ma20: u.ma20 ?? null,
+            ma60: u.ma60 ?? null,
             annualDividends: [],
             priceHistory: [],
             finSyncedAt: u.finSyncedAt || '',
@@ -149,6 +155,16 @@ export const GoodStockCore = {
           if (u.pb != null && existing.pb == null) {
             existing.pb = u.pb;
           }
+          if (Array.isArray(u.recentPrices) && u.recentPrices.length > 0) {
+            existing.recentPrices = u.recentPrices;
+          }
+          if (Array.isArray(u.recentVolumes) && u.recentVolumes.length > 0) {
+            existing.recentVolumes = u.recentVolumes;
+          }
+          if (u.volumeLots != null) existing.volumeLots = u.volumeLots;
+          if (u.ma10 != null) existing.ma10 = u.ma10;
+          if (u.ma20 != null) existing.ma20 = u.ma20;
+          if (u.ma60 != null) existing.ma60 = u.ma60;
           if (u.finSyncedAt && existing.dataSource !== 'finmind-live') {
             if (Array.isArray(u.quarters) && u.quarters.length >= 4) existing.quarters = u.quarters;
             if (Array.isArray(u.monthlyRevenues) && u.monthlyRevenues.length > 0) existing.monthlyRevenues = u.monthlyRevenues;
@@ -194,7 +210,78 @@ export const GoodStockCore = {
       const mList = s.monthlyRevenues || [];
       const m0 = mList[mList.length - 1] || {};
       const doubleArrow = round2(toNum(m0.yoy) + toNum(q0.opMargin));
-      const volRatioPct = s.vol30dAvg > 0 ? round2(((s.vol5dAvg - s.vol30dAvg) / s.vol30dAvg) * 100) : 0;
+
+      const prices = Array.isArray(s.recentPrices) ? s.recentPrices.map((v) => toNum(v, NaN)).filter((v) => Number.isFinite(v) && v > 0) : [];
+      const vols = Array.isArray(s.recentVolumes) ? s.recentVolumes.map((v) => toNum(v, NaN)).filter((v) => Number.isFinite(v) && v >= 0) : [];
+
+      const countTrailingHigh = (arr) => {
+        if (!arr.length) return 0;
+        const latest = arr[arr.length - 1];
+        let streak = 1;
+        for (let i = arr.length - 2; i >= 0; i--) {
+          if (latest >= arr[i]) streak += 1;
+          else break;
+        }
+        return streak;
+      };
+      const countTrailingLow = (arr) => {
+        if (!arr.length) return 0;
+        const latest = arr[arr.length - 1];
+        let streak = 1;
+        for (let i = arr.length - 2; i >= 0; i--) {
+          if (latest <= arr[i]) streak += 1;
+          else break;
+        }
+        return streak;
+      };
+      const avgLast = (arr, n) => {
+        if (!arr.length || n <= 0) return null;
+        if (arr.length < n) return null;
+        let sum = 0;
+        for (let i = arr.length - n; i < arr.length; i++) sum += arr[i];
+        return round2(sum / n);
+      };
+      const pctOverDays = (arr, days) => {
+        if (!arr.length || days <= 0 || arr.length <= days) return null;
+        const latest = arr[arr.length - 1];
+        const base = arr[arr.length - 1 - days];
+        return base > 0 ? round2(((latest - base) / base) * 100) : null;
+      };
+
+      const revSeries = mList.map((m) => toNum(m.revM, NaN)).filter(Number.isFinite);
+      const opSeries = qList.map((q) => toNum(q.opMargin, NaN)).filter(Number.isFinite);
+      const epsSeries = qList.map((q) => toNum(q.eps, NaN)).filter(Number.isFinite);
+
+      const revNewHighMonths = revSeries.length > 0 ? countTrailingHigh(revSeries) : toNum(s.revNewHighMonths, 0);
+      const opMarginNewHighQuarters = opSeries.length > 0 ? countTrailingHigh(opSeries) : toNum(s.opMarginNewHighQuarters, 0);
+      const epsNewHighQuarters = epsSeries.length > 0 ? countTrailingHigh(epsSeries) : toNum(s.epsNewHighQuarters, 0);
+      const priceNewHighDays = prices.length > 0 ? countTrailingHigh(prices) : toNum(s.priceNewHighDays, 0);
+      const priceNewLowDays = prices.length > 0 ? countTrailingLow(prices) : toNum(s.breakLowDays, 0);
+      const volNewHighDays = vols.length > 0 ? countTrailingHigh(vols) : toNum(s.volNewHighDays, 0);
+
+      const ma10 = s.ma10 ?? avgLast(prices, 10);
+      const ma20 = s.ma20 ?? avgLast(prices, 20);
+      const ma60 = s.ma60 ?? avgLast(prices, 60);
+      let maAlignment = 'NEUTRAL';
+      if (ma10 !== null && ma20 !== null && ma60 !== null) {
+        if (ma10 >= ma20 && ma20 >= ma60) maAlignment = 'BULL';
+        else if (ma10 <= ma20 && ma20 <= ma60) maAlignment = 'BEAR';
+      }
+
+      const change5dPct = pctOverDays(prices, 5) ?? toNum(s.change5dPct, 0);
+      const change10dPct = pctOverDays(prices, 10) ?? toNum(s.change10dPct, 0);
+      const change20dPct = pctOverDays(prices, 20) ?? toNum(s.change20dPct, 0);
+      const change1mPct = pctOverDays(prices, 20) ?? toNum(s.change1mPct, 0);
+      const volumeLots = vols.length > 0 ? Math.round(vols[vols.length - 1]) : toNum(s.volumeLots, 0);
+
+      let volRatioPct = s.vol30dAvg > 0 ? round2(((s.vol5dAvg - s.vol30dAvg) / s.vol30dAvg) * 100) : 0;
+      if (vols.length >= 13) {
+        const recent3 = avgLast(vols, 3);
+        const prev10 = avgLast(vols.slice(0, -3), 10);
+        if (prev10 > 0 && recent3 !== null) {
+          volRatioPct = round2(((recent3 - prev10) / prev10) * 100);
+        }
+      }
 
       const sixEval = this.evaluateSixIndicatorsWithHistory(s);
       const landmines = this.checkSevenLandmines(s);
@@ -219,7 +306,24 @@ export const GoodStockCore = {
         ttmEps,
         pe,
         doubleArrow,
+        recentPrices: prices,
+        recentVolumes: vols,
+        volumeLots,
+        change5dPct,
+        change10dPct,
+        change20dPct,
+        change1mPct,
         volRatioPct,
+        revNewHighMonths,
+        opMarginNewHighQuarters,
+        epsNewHighQuarters,
+        priceNewHighDays,
+        priceNewLowDays,
+        volNewHighDays,
+        ma10,
+        ma20,
+        ma60,
+        maAlignment,
         isInflection,
         sixEval,
         landmines
@@ -980,28 +1084,74 @@ export const GoodStockCore = {
         return b.sixEval.current.avgScore - a.sixEval.current.avgScore || b.sixEval.deltaQoQ - a.sixEval.deltaQoQ;
       });
     } else if (mode === 'strong') {
-      const minPrice = toNum(filters.minPrice, 50);
-      const minVol = toNum(filters.minVolumeLots, 100);
-      const lookbackDays = toNum(filters.lookbackDays, 5);
-      const minGainPct = toNum(filters.minGainPct, 5);
-      const requireVolSurge = filters.requireVolSurge !== false;
-      const minVolSurgePct = toNum(filters.minVolSurgePct, 25);
+      const hasVal = (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v));
+      const minPrice = hasVal(filters.minPrice) ? Number(filters.minPrice) : null;
+      const minOpMargin = hasVal(filters.minOpMargin) ? Number(filters.minOpMargin) : null;
+      const minVol = hasVal(filters.minVolumeLots) ? Number(filters.minVolumeLots) : null;
 
-      list = list.filter((s) => {
-        if (s.price < minPrice) return false;
-        if (s.latestOpMargin < 0) return false;
-        if (s.volumeLots < minVol) return false;
-        const gain = lookbackDays >= 10 ? s.change10dPct : s.change5dPct;
-        if (gain < minGainPct) return false;
-        if (requireVolSurge && s.volRatioPct < minVolSurgePct) return false;
-        return true;
-      });
+      // Support both new flexible fields (cond1Days/cond1GainPct, cond2Days/cond2PrevDays/cond2VolSurgePct, cond3Days/cond3GainPct)
+      // and legacy fields (lookbackDays, minGainPct, minVolSurgePct)
+      const c1Days = hasVal(filters.cond1Days ?? filters.lookbackDays) ? Math.max(1, Math.round(Number(filters.cond1Days ?? filters.lookbackDays))) : null;
+      const c1Gain = hasVal(filters.cond1GainPct ?? filters.minGainPct) ? Number(filters.cond1GainPct ?? filters.minGainPct) : null;
 
-      list.sort((a, b) => {
-        const gA = lookbackDays >= 10 ? a.change10dPct : a.change5dPct;
-        const gB = lookbackDays >= 10 ? b.change10dPct : b.change5dPct;
-        return gB - gA;
-      });
+      const c2Days = hasVal(filters.cond2Days) ? Math.max(1, Math.round(Number(filters.cond2Days))) : null;
+      const c2PrevDays = hasVal(filters.cond2PrevDays) ? Math.max(1, Math.round(Number(filters.cond2PrevDays))) : null;
+      const c2Surge = hasVal(filters.cond2VolSurgePct ?? filters.minVolSurgePct) ? Number(filters.cond2VolSurgePct ?? filters.minVolSurgePct) : null;
+
+      const c3Days = hasVal(filters.cond3Days) ? Math.max(1, Math.round(Number(filters.cond3Days))) : null;
+      const c3Gain = hasVal(filters.cond3GainPct) ? Number(filters.cond3GainPct) : null;
+
+      const calcGain = (s, days) => {
+        const arr = s.recentPrices || [];
+        if (arr.length > days) {
+          const latest = arr[arr.length - 1];
+          const base = arr[arr.length - 1 - days];
+          if (base > 0) return round2(((latest - base) / base) * 100);
+        }
+        if (days >= 20) return toNum(s.change20dPct, 0);
+        if (days >= 10) return toNum(s.change10dPct, 0);
+        return toNum(s.change5dPct, 0);
+      };
+
+      const calcVolSurge = (s, recentN, prevN) => {
+        const arr = s.recentVolumes || [];
+        if (arr.length >= recentN + prevN) {
+          const rSlice = arr.slice(-recentN);
+          const pSlice = arr.slice(-(recentN + prevN), -recentN);
+          const rAvg = rSlice.reduce((a, b) => a + b, 0) / recentN;
+          const pAvg = pSlice.reduce((a, b) => a + b, 0) / prevN;
+          if (pAvg > 0) return round2(((rAvg - pAvg) / pAvg) * 100);
+        }
+        return toNum(s.volRatioPct, 0);
+      };
+
+      const matched = [];
+      for (const s of list) {
+        if (minPrice !== null && s.price < minPrice) continue;
+        if (minOpMargin !== null && s.latestOpMargin < minOpMargin) continue;
+        if (minVol !== null && s.volumeLots < minVol) continue;
+
+        const g1 = c1Days !== null ? calcGain(s, c1Days) : null;
+        if (c1Days !== null && c1Gain !== null && g1 < c1Gain) continue;
+
+        const v2 = (c2Days !== null && c2PrevDays !== null) ? calcVolSurge(s, c2Days, c2PrevDays) : toNum(s.volRatioPct, 0);
+        if (c2Surge !== null && (c2Days !== null || filters.requireVolSurge !== false)) {
+          if (v2 < c2Surge) continue;
+        }
+
+        const g3 = c3Days !== null ? calcGain(s, c3Days) : null;
+        if (c3Days !== null && c3Gain !== null && g3 < c3Gain) continue;
+
+        matched.push({
+          ...s,
+          strongCond1Gain: g1 ?? s.change5dPct,
+          strongCond2VolSurge: v2,
+          strongCond3Gain: g3
+        });
+      }
+
+      matched.sort((a, b) => (b.strongCond1Gain ?? -Infinity) - (a.strongCond1Gain ?? -Infinity));
+      list = matched;
     } else if (mode === 'financial') {
       const inRange = (val, minV, maxV) => {
         if (minV !== '' && minV !== undefined && minV !== null && val < toNum(minV)) return false;
@@ -1024,23 +1174,53 @@ export const GoodStockCore = {
       const sortBy = filters.sortBy || 'doubleArrow';
       list.sort((a, b) => (toNum(b[sortBy]) || 0) - (toNum(a[sortBy]) || 0));
     } else if (mode === 'trend') {
-      const nDays = toNum(filters.trendDays, 10);
-      const minMovePct = toNum(filters.minMovePct, 8);
-      const breakLowM = toNum(filters.breakLowDays, 0);
+      const hasVal = (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v));
+      const moveDays = hasVal(filters.moveDays ?? filters.trendDays) ? Math.max(1, Math.round(Number(filters.moveDays ?? filters.trendDays))) : null;
+      const moveDir = String(filters.moveDir || 'UP').toUpperCase(); // 'UP' | 'DOWN'
+      const movePct = hasVal(filters.movePct ?? filters.minMovePct) ? Number(filters.movePct ?? filters.minMovePct) : null;
 
-      list = list.filter((s) => {
-        const gain = nDays >= 20 ? s.change20dPct : nDays >= 10 ? s.change10dPct : s.change5dPct;
-        if (Math.abs(gain) < minMovePct) return false;
-        if (breakLowM > 0 && s.breakLowDays < breakLowM) return false;
-        return true;
-      });
-      list.sort((a, b) => b.change10dPct - a.change10dPct);
+      const breakoutDays = hasVal(filters.breakoutDays) ? Math.max(1, Math.round(Number(filters.breakoutDays))) : null;
+      const breakoutDir = String(filters.breakoutDir || 'HIGH').toUpperCase(); // 'HIGH' | 'LOW'
+      const maFilter = String(filters.maFilter || 'ALL').toUpperCase(); // 'ALL' | 'BULL' | 'BEAR'
+
+      const calcMove = (s, days) => {
+        const arr = s.recentPrices || [];
+        if (arr.length > days) {
+          const latest = arr[arr.length - 1];
+          const base = arr[arr.length - 1 - days];
+          if (base > 0) return round2(((latest - base) / base) * 100);
+        }
+        if (days >= 20) return toNum(s.change20dPct, 0);
+        if (days >= 10) return toNum(s.change10dPct, 0);
+        return toNum(s.change5dPct, 0);
+      };
+
+      const matched = [];
+      for (const s of list) {
+        const mv = moveDays !== null ? calcMove(s, moveDays) : s.change20dPct;
+        if (moveDays !== null && movePct !== null) {
+          if (moveDir === 'UP' && mv < movePct) continue;
+          if (moveDir === 'DOWN' && mv > -Math.abs(movePct)) continue;
+        }
+        if (breakoutDays !== null) {
+          if (breakoutDir === 'HIGH' && s.priceNewHighDays < breakoutDays) continue;
+          if (breakoutDir === 'LOW' && s.priceNewLowDays < breakoutDays) continue;
+        }
+        if (maFilter === 'BULL' && s.maAlignment !== 'BULL') continue;
+        if (maFilter === 'BEAR' && s.maAlignment !== 'BEAR') continue;
+
+        matched.push({ ...s, trendMovePct: mv });
+      }
+
+      matched.sort((a, b) => (b.latestOpMargin - a.latestOpMargin) || (b.trendMovePct - a.trendMovePct));
+      list = matched;
     } else if (mode === 'newhigh') {
-      const minRevM = toNum(filters.revHighMonths, 0);
-      const minOpQ = toNum(filters.opHighQuarters, 0);
-      const minEpsQ = toNum(filters.epsHighQuarters, 0);
-      const minPriceD = toNum(filters.priceHighDays, 0);
-      const minVolD = toNum(filters.volHighDays, 0);
+      const hasPos = (v) => v !== '' && v !== null && v !== undefined && Number.isFinite(Number(v)) && Number(v) > 0;
+      const minRevM = hasPos(filters.revHighMonths) ? Number(filters.revHighMonths) : 0;
+      const minOpQ = hasPos(filters.opHighQuarters) ? Number(filters.opHighQuarters) : 0;
+      const minEpsQ = hasPos(filters.epsHighQuarters) ? Number(filters.epsHighQuarters) : 0;
+      const minPriceD = hasPos(filters.priceHighDays) ? Number(filters.priceHighDays) : 0;
+      const minVolD = hasPos(filters.volHighDays) ? Number(filters.volHighDays) : 0;
 
       list = list.filter((s) => {
         if (minRevM > 0 && s.revNewHighMonths < minRevM) return false;
@@ -1050,7 +1230,7 @@ export const GoodStockCore = {
         if (minVolD > 0 && s.volNewHighDays < minVolD) return false;
         return true;
       });
-      list.sort((a, b) => b.priceNewHighDays - a.priceNewHighDays || b.doubleArrow - a.doubleArrow);
+      list.sort((a, b) => (b.latestOpMargin - a.latestOpMargin) || (b.priceNewHighDays - a.priceNewHighDays));
     }
 
     return list;

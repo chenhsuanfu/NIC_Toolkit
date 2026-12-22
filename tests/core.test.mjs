@@ -1118,3 +1118,99 @@ test('store.js _checkUrlPairing guards decoded.radar with !isSameAppliedPair', (
   assert.ok(src.includes("if (decoded.radar && typeof decoded.radar === 'object' && !isSameAppliedPair)"));
   assert.ok(src.includes("localStorage.setItem('nic_twse_radar_params_v1'"));
 });
+
+test('GoodStockCore enhanced strong, trend, and newhigh screeners evaluate price/volume/MA and blank-skip rules', async () => {
+  const { GoodStockCore } = await import('../tools/goodstock/core.js');
+  // Build 65-day uptrend price & surging volume series
+  const bullPrices = Array.from({ length: 65 }, (_, i) => Number((100 + i * 1.5 + (i >= 60 ? (i - 59) * 10 : 0)).toFixed(2)));
+  const bullVols = Array.from({ length: 65 }, (_, i) => (i >= 62 ? 1200 : 300));
+  const mockUniverse = {
+    updatedAt: '2026-12-22',
+    stocks: [
+      {
+        code: '9991',
+        name: '強勢範例',
+        market: 'TWSE',
+        industry: '半導體',
+        price: bullPrices[bullPrices.length - 1],
+        recentPrices: bullPrices,
+        recentVolumes: bullVols,
+        monthlyRevenues: [
+          { ym: '2026-08', revM: 100, yoy: 10 },
+          { ym: '2026-09', revM: 120, yoy: 15 },
+          { ym: '2026-10', revM: 150, yoy: 25 },
+          { ym: '2026-11', revM: 200, yoy: 40 }
+        ],
+        quarters: [
+          { q: '2025Q4', opMargin: 10, eps: 1.0 },
+          { q: '2026Q1', opMargin: 12, eps: 1.5 },
+          { q: '2026Q2', opMargin: 15, eps: 2.0 },
+          { q: '2026Q3', opMargin: 22, eps: 3.5 }
+        ]
+      }
+    ]
+  };
+  const prevIdx = GoodStockCore._universeIndex;
+  GoodStockCore._universeIndex = mockUniverse;
+  GoodStockCore._enrichedCache = null;
+  try {
+    const strongRes = GoodStockCore.screenStocks({}, 'strong', {
+      minPrice: 50, minOpMargin: 0, minVolumeLots: 100,
+      cond1Days: 5, cond1GainPct: 20,
+      cond2Days: 3, cond2PrevDays: 10, cond2VolSurgePct: 50,
+      cond3Days: '', cond3GainPct: ''
+    });
+    assert.ok(strongRes.some((s) => s.code === '9991'), '9991 should match strong screener');
+
+    const trendRes = GoodStockCore.screenStocks({}, 'trend', {
+      moveDays: 20, moveDir: 'UP', movePct: 30,
+      breakoutDays: 20, breakoutDir: 'HIGH', maFilter: 'BULL'
+    });
+    assert.ok(trendRes.some((s) => s.code === '9991'), '9991 should match bull trend screener');
+
+    const nhRes = GoodStockCore.screenStocks({}, 'newhigh', {
+      revHighMonths: 3, opHighQuarters: 3, epsHighQuarters: 3,
+      priceHighDays: 20, volHighDays: 5
+    });
+    assert.ok(nhRes.some((s) => s.code === '9991'), '9991 should match all 5 newhigh conditions');
+
+    // Blank fields should skip conditions
+    const nhPartial = GoodStockCore.screenStocks({}, 'newhigh', {
+      revHighMonths: 3, opHighQuarters: '', epsHighQuarters: '', priceHighDays: '', volHighDays: ''
+    });
+    assert.ok(nhPartial.some((s) => s.code === '9991'), 'blank newhigh fields should be skipped');
+  } finally {
+    GoodStockCore._universeIndex = prevIdx;
+    GoodStockCore._enrichedCache = null;
+  }
+});
+
+test('GoodStockUI renders upgraded strong, trend, and newhigh screener controls and rank chart', async () => {
+  const { GoodStockUI } = await import('../tools/goodstock/ui.js');
+  const ui = new GoodStockUI();
+  const mockState = { stock: { overview: [], watchlist: [] } };
+  const mkContainer = () => ({ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] });
+
+  ui.activeTab = 'screener';
+  ui.screenerMode = 'strong';
+  const cStrong = mkContainer();
+  ui.render(cStrong, mockState, { getState: () => mockState }, () => {});
+  assert.ok(cStrong.innerHTML.includes('id="strong-c1-days"'));
+  assert.ok(cStrong.innerHTML.includes('id="strong-c2-prev"'));
+  assert.ok(cStrong.innerHTML.includes('id="strong-c3-days"'));
+  assert.ok(cStrong.innerHTML.includes('data-strong-preset="ADVANCED"'));
+
+  ui.screenerMode = 'trend';
+  const cTrend = mkContainer();
+  ui.render(cTrend, mockState, { getState: () => mockState }, () => {});
+  assert.ok(cTrend.innerHTML.includes('id="trend-move-dir"'));
+  assert.ok(cTrend.innerHTML.includes('id="trend-breakout-dir"'));
+  assert.ok(cTrend.innerHTML.includes('id="trend-ma-filter"'));
+
+  ui.screenerMode = 'newhigh';
+  const cNh = mkContainer();
+  ui.render(cNh, mockState, { getState: () => mockState }, () => {});
+  assert.ok(cNh.innerHTML.includes('id="nh-rev"'));
+  assert.ok(cNh.innerHTML.includes('id="nh-vol"'));
+  assert.ok(cNh.innerHTML.includes('data-nh-preset="CLEAR"'));
+});
