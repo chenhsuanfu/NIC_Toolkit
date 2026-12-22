@@ -367,8 +367,11 @@ export class StockTrackerUI {
               <input class="form-control font-mono" type="number" inputmode="decimal" enterkeyhint="done" step="any" min="0" name="fee" id="trade-input-fee" placeholder="0 (選填)" value="0" />
             </div>
             <div class="form-group">
-              <label class="form-label">進場理由 / 備註</label>
-              <input class="form-control" name="note" enterkeyhint="done" placeholder="選填" />
+              <label class="form-label">進場理由 / 備註（可點下方快速加入策略標籤）</label>
+              <input class="form-control" name="note" id="trade-input-note" enterkeyhint="done" placeholder="例如 #四步SOP 營收創高" />
+              <div style="display:flex; flex-wrap:wrap; gap:4px; margin-top:6px;">
+                ${['#四步SOP', '#六大拐點', '#創新高', '#強勢突破'].map((tg) => `<button type="button" class="btn btn-ghost btn-sm" data-append-trade-tag="${tg}" style="padding:2px 7px; font-size:11px;">${tg}</button>`).join('')}
+              </div>
             </div>
           </div>
           <div style="margin-top:12px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
@@ -1055,6 +1058,23 @@ export class StockTrackerUI {
         ${this._renderTradesSummaryHtml(data.summary)}
       </div>
 
+      ${Array.isArray(data.strategyStats) && data.strategyStats.length > 0 ? `
+        <div class="card" style="margin-bottom:14px;">
+          <div class="card-header">
+            <div class="card-title">📊 選股策略復盤統計（依 #策略標籤 自動計算勝率與損益）</div>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:10px;">
+            ${data.strategyStats.map((st) => `
+              <div style="padding:8px 12px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px; font-size:12px;">
+                <div style="font-weight:700; color:var(--accent-blue); margin-bottom:2px;">${escapeHtml(st.tag)}</div>
+                <div class="font-mono">進場 ${st.buyCount} ｜ 出場 ${st.sellCount}${st.winRatePct !== null ? ` ｜ 勝率 ${st.winRatePct}%` : ''}</div>
+                <div class="font-mono mask-amount ${st.realizedTwd >= 0 ? 'text-emerald' : 'text-rose'}" style="font-weight:700;">已實現 ${st.realizedTwd >= 0 ? '+' : ''}$${fmtInt(st.realizedTwd)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap; gap:10px;">
           <div class="card-title">股票交易紀錄（買進 + 賣出時間軸）</div>
@@ -1288,6 +1308,19 @@ export class StockTrackerUI {
       btn.addEventListener('click', () => {
         this.activeTab = btn.getAttribute('data-tab');
         this.render(container, store.getState(), store, showToast);
+      });
+    });
+
+    // Quick strategy tag buttons in Add Trade form
+    container.querySelectorAll('[data-append-trade-tag]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tag = btn.getAttribute('data-append-trade-tag');
+        const noteInput = container.querySelector('#trade-input-note');
+        if (!noteInput || !tag) return;
+        const cur = String(noteInput.value || '').trim();
+        if (!cur.includes(tag)) {
+          noteInput.value = cur ? `${cur} ${tag}` : tag;
+        }
       });
     });
 

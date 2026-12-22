@@ -1250,3 +1250,86 @@ test('GoodStockCore computes true YTD cumulative revenue YoY (latestCumYoY) from
     GoodStockCore._enrichedCache = null;
   }
 });
+
+test('GoodStockCore.runFourStepSop filters landmines, scores momentum+chips, and GoodStockUI renders sop_guide', async () => {
+  const { GoodStockCore } = await import('../tools/goodstock/core.js');
+  const { GoodStockUI } = await import('../tools/goodstock/ui.js');
+  const bullPrices = Array.from({ length: 65 }, (_, i) => Number((100 + i * 1.2).toFixed(2)));
+  const bullVols = Array.from({ length: 65 }, (_, i) => (i >= 62 ? 900 : 300));
+  const prevIdx = GoodStockCore._universeIndex;
+  GoodStockCore._universeIndex = {
+    updatedAt: '2026-12-22',
+    stocks: [
+      {
+        code: '8881',
+        name: '黃金範例',
+        market: 'TWSE',
+        industry: '半導體',
+        price: 180,
+        pe: 14,
+        recentPrices: bullPrices,
+        recentVolumes: bullVols,
+        trustNet5d: 350,
+        foreignNet5d: 800,
+        monthlyRevenues: [
+          { ym: '2026-06', revM: 90, yoy: 18 },
+          { ym: '2026-07', revM: 95, yoy: 20 },
+          { ym: '2026-08', revM: 110, yoy: 25 },
+          { ym: '2026-09', revM: 135, yoy: 32 },
+          { ym: '2026-10', revM: 165, yoy: 42 },
+          { ym: '2026-11', revM: 210, yoy: 55 }
+        ],
+        quarters: [
+          { q: '2025Q4', revM: 300, opMargin: 18, netMargin: 15, eps: 2.5, revYoY: 20, netProfitYoY: 25, invTurnover: 1.5, fcfM: 50 },
+          { q: '2026Q1', revM: 350, opMargin: 20, netMargin: 17, eps: 3.0, revYoY: 25, netProfitYoY: 30, invTurnover: 1.6, fcfM: 60 },
+          { q: '2026Q2', revM: 420, opMargin: 23, netMargin: 19, eps: 3.6, revYoY: 35, netProfitYoY: 40, invTurnover: 1.7, fcfM: 80 },
+          { q: '2026Q3', revM: 520, opMargin: 26, netMargin: 22, eps: 4.5, revYoY: 45, netProfitYoY: 55, invTurnover: 1.8, fcfM: 120 }
+        ],
+        finSyncedAt: '2026-12-22'
+      }
+    ]
+  };
+  GoodStockCore._enrichedCache = null;
+  try {
+    const res = GoodStockCore.runFourStepSop({}, { style: 'golden', requireMomentum: true });
+    assert.ok(res.items.some((s) => s.code === '8881'), '8881 should pass 4-step golden SOP');
+    const item = res.items.find((s) => s.code === '8881');
+    assert.equal(item.valuationLevel, 'CHEAP');
+    assert.ok(item.badges.some((b) => b.text.includes('投信5日')));
+
+    const ui = new GoodStockUI();
+    ui.activeTab = 'screener';
+    ui.screenerMode = 'sop_guide';
+    const c = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+    ui.render(c, { stock: { overview: [], watchlist: [] } }, { getState: () => ({}) }, () => {});
+    assert.ok(c.innerHTML.includes('data-gs-screen="sop_guide"'));
+    assert.ok(c.innerHTML.includes('Step 1 · 大盤水位'));
+    assert.ok(c.innerHTML.includes('8881 黃金範例'));
+  } finally {
+    GoodStockCore._universeIndex = prevIdx;
+    GoodStockCore._enrichedCache = null;
+  }
+});
+
+test('StockCore.getUnifiedTradeRecords computes strategyStats win rate and PnL by #tag', async () => {
+  const { StockCore } = await import('../tools/stock-tracker/core.js');
+  const state = {
+    stock: {
+      fx: [{ '幣別': 'USD', '匯率': '32' }],
+      settings: [],
+      recentTrades: [
+        { id: 'T1', '代號': '2330.TW', '市場': 'TW', '進場日': '2026-10-01', '進場價': '1000', '進場股數': '100', '備註': '#四步SOP 測試進場' }
+      ],
+      recentExits: [
+        { id: 'E1', '交易id': 'T1', '出場日': '2026-12-01', '出場價': '1120', '出場股數': '50', '備註': '獲利了結' }
+      ]
+    }
+  };
+  const out = StockCore.getUnifiedTradeRecords(state);
+  const sopStat = out.strategyStats.find((s) => s.tag === '#四步SOP');
+  assert.ok(sopStat, 'should aggregate #四步SOP strategy stats');
+  assert.equal(sopStat.buyCount, 1);
+  assert.equal(sopStat.sellCount, 1);
+  assert.equal(sopStat.winRatePct, 100);
+  assert.equal(sopStat.realizedTwd, 6000);
+});

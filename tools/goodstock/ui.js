@@ -99,6 +99,9 @@ export class GoodStockUI {
       sortBy: 'avgScore'
     };
 
+    this.sopStyle = 'golden'; // 'golden' | 'inflection' | 'defensive'
+    this.sopRequireMomentum = false;
+
     this.strongFilters = {
       scope: 'ALL',
       minPrice: 50,
@@ -371,6 +374,9 @@ export class GoodStockUI {
   _renderScreenerMain(state, universe, industries) {
     return `
       <div class="sub-tabs">
+        <button class="sub-tab ${this.screenerMode === 'sop_guide' ? 'active' : ''}" data-gs-screen="sop_guide">
+          🎯 四步選股 SOP
+        </button>
         <button class="sub-tab ${this.screenerMode === 'top_picks' ? 'active' : ''}" data-gs-screen="top_picks">
           ★ 系統精選排行
         </button>
@@ -391,6 +397,7 @@ export class GoodStockUI {
         </button>
       </div>
 
+      ${this.screenerMode === 'sop_guide' ? this._renderSopGuideScreener(state) : ''}
       ${this.screenerMode === 'top_picks' ? this._renderTopPicksScreener(state, industries, universe) : ''}
       ${this.screenerMode === 'six_indicators' ? this._renderSixIndicatorsScreener(state, industries, universe) : ''}
       ${this.screenerMode === 'strong' ? this._renderStrongScreener(state) : ''}
@@ -942,6 +949,156 @@ export class GoodStockUI {
           }).join('') : `<div class="text-muted" style="text-align:center; padding:18px;">無符合篩選條件的股票</div>`}
         </div>
         ${this._renderLoadMoreBar('six_indicators', visible.length, results.length)}
+      </div>
+    `;
+  }
+
+  _renderSopGuideScreener(state) {
+    const sop = GoodStockCore.runFourStepSop(state, {
+      style: this.sopStyle,
+      requireMomentum: this.sopRequireMomentum,
+      limit: 20
+    });
+    this.lastScreenerCodes = sop.items.map((s) => s.code);
+
+    // Read Step 1 market temperature from TWSE Radar localStorage cache safely
+    let radarScore = null;
+    let radarLabel = '尚未同步減碼雷達（點下方「雷達」即可更新）';
+    let radarAdvice = '預設採分批佈局節奏';
+    let radarColor = 'var(--accent-blue)';
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('nic_twse_radar_v1') : null;
+      const parsed = raw ? JSON.parse(raw) : null;
+      const sum = parsed?.latestSummary;
+      if (sum && isFiniteNum(sum.score)) {
+        radarScore = Math.round(Number(sum.score));
+        if (radarScore >= 70) {
+          radarLabel = `🔴 高警戒 (${radarScore} 分)`;
+          radarAdvice = '建議縮手／只看「穩健防禦」或等拉回，不追高';
+          radarColor = 'var(--accent-rose)';
+        } else if (radarScore >= 45) {
+          radarLabel = `🟠 中度警戒 (${radarScore} 分)`;
+          radarAdvice = '建議嚴選「估值偏低」標的，分批進場並控管水位';
+          radarColor = 'var(--accent-amber)';
+        } else {
+          radarLabel = `🟢 環境安全 (${radarScore} 分)`;
+          radarAdvice = '大盤風險低，可積極執行黃金交集與轉機拐點選股';
+          radarColor = 'var(--accent-emerald)';
+        }
+      }
+    } catch (_) {}
+
+    const styleBtn = (key, title, desc) => `
+      <button type="button" class="btn ${this.sopStyle === key ? 'btn-primary' : 'btn-ghost'}" data-sop-style="${key}" style="text-align:left; padding:8px 12px; display:flex; flex-direction:column; gap:2px;">
+        <span style="font-weight:700; font-size:13px;">${title}</span>
+        <span style="font-size:11px; opacity:0.8;">${desc}</span>
+      </button>`;
+
+    return `
+      <!-- 4-Step Funnel Overview -->
+      <div class="grid-kpi" style="margin-bottom:14px;">
+        <div class="card" style="border-left:3px solid ${radarColor};">
+          <div class="kpi-label"><span>Step 1 · 大盤水位</span></div>
+          <div class="kpi-value" style="font-size:16px; color:${radarColor};">${radarLabel}</div>
+          <div class="kpi-sub">${radarAdvice}</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>Step 2 · 零地雷基本面池</span></div>
+          <div class="kpi-value font-mono">${sop.funnel.step2Fundamental} <span style="font-size:13px; font-weight:400;">/ ${sop.funnel.total} 家</span></div>
+          <div class="kpi-sub">已剔除地雷股並符合成長門檻</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>Step 3 · 動能＋籌碼轉強</span></div>
+          <div class="kpi-value font-mono text-emerald">${sop.funnel.step3Momentum} 家</div>
+          <div class="kpi-sub">均線多頭／量能放大／法人買超</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>Step 4 · 合理估值可出手</span></div>
+          <div class="kpi-value font-mono" style="color:var(--accent-blue);">${sop.funnel.step4Actionable} 家</div>
+          <div class="kpi-sub">基準季 ${sop.baseline.baseQuarter} ｜ 基準月 ${sop.baseline.baseMonth}</div>
+        </div>
+      </div>
+
+      <!-- Step 2 & Step 3 Interactive Controls -->
+      <div class="card" style="margin-bottom:14px;">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px;">
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            ${styleBtn('golden', '🏆 黃金交集（推薦）', '六大≥3.0 ＋ 營收/獲利創高')}
+            ${styleBtn('inflection', '🔥 轉機拐點', '評分剛翻紅 / 季增轉強')}
+            ${styleBtn('defensive', '🛡️ 穩健防禦', '六大≥3.2 ＋ 合理本益比')}
+          </div>
+          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; padding:6px 10px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
+            <input type="checkbox" id="sop-req-momentum" ${this.sopRequireMomentum ? 'checked' : ''} />
+            <span><strong>Step 3 嚴格模式：</strong>只顯示技術面或法人籌碼同步轉強</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Step 4 Actionable Candidate List -->
+      <div class="card">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">Step 4 · 精選候選清單（依綜合勝率評分排序，前 ${sop.items.length} 檔）</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">
+              點選代號可看完整體質與估值；買進時可在「股票庫存」加上 <code>#四步SOP</code> 標籤追蹤策略勝率。
+            </div>
+          </div>
+          <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">共 ${sop.items.length} 檔</span>
+        </div>
+
+        ${sop.items.length === 0 ? `
+          <div class="text-muted" style="padding:28px; text-align:center;">
+            目前條件較嚴格，沒有符合的標的。建議取消勾選「Step 3 嚴格模式」或切換其他選股風格。
+          </div>
+        ` : `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th style="width:48px;">排名</th>
+                  <th>代號 / 名稱</th>
+                  <th style="text-align:right;">SOP 評分</th>
+                  <th style="text-align:right;">現價 / PE</th>
+                  <th>入選理由（基本面 × 動能 × 籌碼）</th>
+                  <th>Step 4 估值建議</th>
+                  <th style="text-align:right;">快速行動</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${sop.items.map((s, idx) => `
+                  <tr>
+                    <td class="font-mono" style="font-weight:700; color:var(--text-muted);">#${idx + 1}</td>
+                    <td>
+                      <a href="javascript:void(0)" data-open-stock="${s.code}" class="font-mono" style="color:var(--accent-blue); font-weight:700; text-decoration:none;">${s.code} ${s.name}</a>
+                      <div class="text-muted" style="font-size:11px;">${s.industry}</div>
+                    </td>
+                    <td class="font-mono" style="text-align:right;">
+                      <span class="pill" style="background:rgba(16,185,129,0.18); color:var(--accent-emerald); font-weight:700;">${s.sopScore} 分</span>
+                    </td>
+                    <td class="font-mono" style="text-align:right;">
+                      <div style="font-weight:700;">$${fmtNum(s.price, 1)}</div>
+                      <div class="text-muted" style="font-size:11px;">PE ${fmtFixed(s.pe, 1)}</div>
+                    </td>
+                    <td>
+                      <div style="display:flex; flex-wrap:wrap; gap:4px;">
+                        ${s.badges.map((b) => {
+                          const bg = b.tone === 'emerald' ? 'rgba(16,185,129,0.15)' : b.tone === 'amber' ? 'rgba(245,158,11,0.16)' : 'rgba(59,130,246,0.16)';
+                          const clr = b.tone === 'emerald' ? 'var(--accent-emerald)' : b.tone === 'amber' ? 'var(--accent-amber)' : 'var(--accent-blue)';
+                          return `<span class="pill" style="background:${bg}; color:${clr}; font-size:11px;">${b.text}</span>`;
+                        }).join('')}
+                      </div>
+                    </td>
+                    <td style="font-size:12px; font-weight:600; white-space:nowrap;">${s.valuationLabel}</td>
+                    <td style="text-align:right; white-space:nowrap;">
+                      <button type="button" class="btn btn-ghost btn-sm" data-open-stock="${s.code}">看詳情</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-sop-watch="${s.code}" data-sop-price="${s.price}">＋觀察</button>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        `}
       </div>
     `;
   }
@@ -2455,6 +2612,36 @@ export class GoodStockUI {
 
     const strongApply = container.querySelector('#btn-strong-apply');
     if (strongApply) strongApply.addEventListener('click', () => rerender());
+
+    // 4-Step SOP tab controls
+    container.querySelectorAll('[data-sop-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.sopStyle = btn.getAttribute('data-sop-style') || 'golden';
+        rerender();
+      });
+    });
+    const sopMomCheck = container.querySelector('#sop-req-momentum');
+    if (sopMomCheck) {
+      sopMomCheck.addEventListener('change', (e) => {
+        this.sopRequireMomentum = Boolean(e.target.checked);
+        rerender();
+      });
+    }
+    container.querySelectorAll('[data-sop-watch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.getAttribute('data-sop-watch');
+        const price = Number(btn.getAttribute('data-sop-price') || 0);
+        if (!code || !store || typeof store.mutate !== 'function') return;
+        const sym = `${code}.TW`;
+        store.mutate('stock.upsertWatchlist', { '代號': sym, '市場': 'TW', '公允價格': price }, (s) => {
+          if (!Array.isArray(s.stock.watchlist)) s.stock.watchlist = [];
+          const hit = s.stock.watchlist.find((w) => String(w['代號'] || '').toUpperCase() === sym);
+          if (hit) hit['公允價格'] = String(price);
+          else s.stock.watchlist.push({ '代號': sym, '市場': 'TW', '公允價格': String(price) });
+        });
+        if (showToast) showToast(`✅ 已將 ${sym} 加入觀察清單`);
+      });
+    });
     container.querySelectorAll('[data-strong-preset]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const p = btn.getAttribute('data-strong-preset');

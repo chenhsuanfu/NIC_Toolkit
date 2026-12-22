@@ -334,6 +334,7 @@ def main():
     start_q = (datetime.now() - timedelta(days=365 * 3)).strftime("%Y-%m-%d")
     start_m = (datetime.now() - timedelta(days=365 * 2 + 90)).strftime("%Y-%m-01")
     start_p = (datetime.now() - timedelta(days=110)).strftime("%Y-%m-%d")
+    start_inst = (datetime.now() - timedelta(days=20)).strftime("%Y-%m-%d")
 
     candidates = sorted(
         stocks_map.values(),
@@ -367,6 +368,27 @@ def main():
                             s["ma20"] = round(sum(rp[-20:]) / 20.0, 2)
                         if len(rp) >= 60:
                             s["ma60"] = round(sum(rp[-60:]) / 60.0, 2)
+            # Fetch recent 5 trading days institutional net buy/sell (lots)
+            try:
+                inst_rows = fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", code, start_inst)
+                if inst_rows:
+                    by_date = {}
+                    for r in inst_rows:
+                        dt = str(r.get("date") or "")
+                        nm = str(r.get("name") or "")
+                        net_lots = (float(r.get("buy") or 0) - float(r.get("sell") or 0)) / 1000.0
+                        if not dt:
+                            continue
+                        b = by_date.setdefault(dt, {"trust": 0.0, "foreign": 0.0})
+                        if nm == "Investment_Trust":
+                            b["trust"] += net_lots
+                        elif nm in ("Foreign_Investor", "Foreign_Dealer_Self"):
+                            b["foreign"] += net_lots
+                    recent_dates = sorted(by_date.keys())[-5:]
+                    s["trustNet5d"] = int(round(sum(by_date[d]["trust"] for d in recent_dates)))
+                    s["foreignNet5d"] = int(round(sum(by_date[d]["foreign"] for d in recent_dates)))
+            except Exception:
+                pass
             s["finSyncedAt"] = today_str
             synced_now += 1
             if synced_now % 20 == 0:

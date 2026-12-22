@@ -387,20 +387,51 @@ export const StockCore = {
     let buyTotalTwd = 0;
     let sellTotalTwd = 0;
     let realizedTwd = 0;
+    const tagStatsMap = new Map();
+    const extractTags = (txt) => {
+      const m = String(txt || '').match(/#[\u4e00-\u9fa5A-Za-z0-9_]+/g);
+      return m ? Array.from(new Set(m)) : [];
+    };
+
     for (const r of filtered) {
       if (r.side === 'BUY') {
         buyCount += 1;
         buyTotalTwd += r.amountTwd;
+        for (const tag of extractTags(r.note)) {
+          const st = tagStatsMap.get(tag) || { tag, buyCount: 0, sellCount: 0, winCount: 0, realizedTwd: 0 };
+          st.buyCount += 1;
+          tagStatsMap.set(tag, st);
+        }
       } else {
         sellCount += 1;
         sellTotalTwd += r.amountTwd;
         if (r.realizedTwd !== null) realizedTwd += r.realizedTwd;
+        const linkedTrade = rawExits.find((ex) => `S_${String(ex?.id || '')}` === r.uid);
+        const parentNote = linkedTrade ? (tradeMap.get(String(linkedTrade['交易id'] || '').trim())?.['備註'] || '') : '';
+        const tags = extractTags(`${r.note} ${parentNote}`);
+        for (const tag of tags) {
+          const st = tagStatsMap.get(tag) || { tag, buyCount: 0, sellCount: 0, winCount: 0, realizedTwd: 0 };
+          st.sellCount += 1;
+          if (r.realizedTwd !== null) {
+            st.realizedTwd += r.realizedTwd;
+            if (r.realizedTwd > 0) st.winCount += 1;
+          }
+          tagStatsMap.set(tag, st);
+        }
       }
     }
+
+    const strategyStats = Array.from(tagStatsMap.values())
+      .map((st) => ({
+        ...st,
+        winRatePct: st.sellCount > 0 ? Math.round((st.winCount / st.sellCount) * 100) : null
+      }))
+      .sort((a, b) => (b.realizedTwd - a.realizedTwd) || (b.buyCount - a.buyCount));
 
     return {
       records: filtered,
       years: Array.from(yearSet).sort((a, b) => b.localeCompare(a)),
+      strategyStats,
       summary: {
         totalCount: filtered.length,
         buyCount,

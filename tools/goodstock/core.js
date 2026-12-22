@@ -140,6 +140,8 @@ export const GoodStockCore = {
             ma10: u.ma10 ?? null,
             ma20: u.ma20 ?? null,
             ma60: u.ma60 ?? null,
+            trustNet5d: u.trustNet5d ?? null,
+            foreignNet5d: u.foreignNet5d ?? null,
             annualDividends: [],
             priceHistory: [],
             finSyncedAt: u.finSyncedAt || '',
@@ -165,6 +167,8 @@ export const GoodStockCore = {
           if (u.ma10 != null) existing.ma10 = u.ma10;
           if (u.ma20 != null) existing.ma20 = u.ma20;
           if (u.ma60 != null) existing.ma60 = u.ma60;
+          if (u.trustNet5d != null) existing.trustNet5d = u.trustNet5d;
+          if (u.foreignNet5d != null) existing.foreignNet5d = u.foreignNet5d;
           if (u.finSyncedAt && existing.dataSource !== 'finmind-live') {
             if (Array.isArray(u.quarters) && u.quarters.length >= 4) existing.quarters = u.quarters;
             if (Array.isArray(u.monthlyRevenues) && u.monthlyRevenues.length > 0) existing.monthlyRevenues = u.monthlyRevenues;
@@ -354,6 +358,8 @@ export const GoodStockCore = {
         ma20,
         ma60,
         maAlignment,
+        trustNet5d: s.trustNet5d != null ? toNum(s.trustNet5d, null) : null,
+        foreignNet5d: s.foreignNet5d != null ? toNum(s.foreignNet5d, null) : null,
         isInflection,
         sixEval,
         landmines
@@ -1055,6 +1061,123 @@ export const GoodStockCore = {
       quarterCount: qRes.count,
       baseMonth: mRes.period,
       monthCount: mRes.count
+    };
+  },
+
+  /**
+   * 4-Step Winning Stock SOP Funnel (Fundamental x Momentum x Institutional Chip x Valuation)
+   */
+  runFourStepSop(state, { style = 'golden', requireMomentum = false, limit = 20 } = {}) {
+    const universe = this.getEnrichedUniverse(state);
+    const baseline = this.getUniverseBaselinePeriods(state);
+
+    // Step 2: Fundamental Quality & Catalyst Pool (strictly filter out landmine stocks)
+    const step2Pool = [];
+    for (const s of universe) {
+      if (!s.price || s.price <= 0) continue;
+      const avg = s.sixEval?.current?.avgScore;
+      const hitCount = s.landmines?.hitCount ?? 0;
+      if (hitCount > 0) continue; // Zero-landmine guardrail
+
+      const hasRevHigh = (s.revNewHighMonths || 0) >= 3;
+      const hasOpHigh = (s.opMarginNewHighQuarters || 0) >= 3;
+      const hasEpsHigh = (s.epsNewHighQuarters || 0) >= 3;
+      const hasStrongArrow = (s.doubleArrow || 0) >= 40;
+      const hasGrowthCatalyst = hasRevHigh || hasOpHigh || hasEpsHigh || hasStrongArrow;
+
+      if (style === 'golden') {
+        if (avg === null || avg < 3.0) continue;
+        if (!hasGrowthCatalyst) continue;
+      } else if (style === 'inflection') {
+        const dQoQ = s.sixEval?.deltaQoQ ?? 0;
+        if (!(s.isInflection || (avg !== null && avg >= 2.8 && dQoQ >= 0.3))) continue;
+      } else if (style === 'defensive') {
+        if (avg === null || avg < 3.2) continue;
+        if (s.latestOpMargin < 10) continue;
+        if (s.pe !== null && s.pe > 22) continue;
+      }
+      step2Pool.push(s);
+    }
+
+    // Step 3 & Step 4: Momentum + Chip confirmation & Valuation safety margin
+    const scored = [];
+    let momentumCount = 0;
+
+    for (const s of step2Pool) {
+      const avg = s.sixEval?.current?.avgScore ?? 0;
+      const isBullMa = s.maAlignment === 'BULL';
+      const hasVolSurge = (s.volRatioPct || 0) >= 30;
+      const hasPriceBreakout = (s.priceNewHighDays || 0) >= 10 || (s.change5dPct || 0) >= 3;
+      const hasTrustBuy = s.trustNet5d !== null && s.trustNet5d > 0;
+      const hasForeignBuy = s.foreignNet5d !== null && s.foreignNet5d > 0;
+      const hasMomentumOrChip = isBullMa || hasVolSurge || hasPriceBreakout || hasTrustBuy || hasForeignBuy;
+      if (hasMomentumOrChip) momentumCount += 1;
+      if (requireMomentum && !hasMomentumOrChip) continue;
+
+      // Valuation status
+      let valuationLevel = 'FAIR'; // 'CHEAP' | 'FAIR' | 'EXPENSIVE'
+      let valuationLabel = '🟡 合理區間｜可分批';
+      if (s.pe !== null && s.pe > 0) {
+        if (s.pe <= 15) {
+          valuationLevel = 'CHEAP';
+          valuationLabel = '🟢 估值偏低｜優先布局';
+        } else if (s.pe >= 28) {
+          valuationLevel = 'EXPENSIVE';
+          valuationLabel = '🟠 估值偏高｜先觀察等拉回';
+        }
+      }
+
+      // Build human-readable badges (max 4 concise badges)
+      const badges = [];
+      badges.push({ text: `六大 ${avg.toFixed(2)}★`, tone: 'emerald' });
+      if (s.isInflection) badges.push({ text: '拐點翻紅', tone: 'blue' });
+      if ((s.revNewHighMonths || 0) >= 3) badges.push({ text: `營收${s.revNewHighMonths}M新高`, tone: 'emerald' });
+      else if ((s.opMarginNewHighQuarters || 0) >= 3) badges.push({ text: `營益率${s.opMarginNewHighQuarters}Q新高`, tone: 'emerald' });
+      else if ((s.doubleArrow || 0) >= 40) badges.push({ text: `雙箭頭 ${s.doubleArrow.toFixed(0)}%`, tone: 'emerald' });
+
+      if (isBullMa) badges.push({ text: '均線多頭', tone: 'blue' });
+      else if (hasVolSurge) badges.push({ text: `量增 +${Math.round(s.volRatioPct)}%`, tone: 'blue' });
+
+      if (hasTrustBuy) badges.push({ text: `投信5日 +${s.trustNet5d}張`, tone: 'amber' });
+      else if (hasForeignBuy) badges.push({ text: `外資5日 +${s.foreignNet5d}張`, tone: 'amber' });
+
+      // Composite SOP score (0..100)
+      let sopScore = Math.min(45, (avg / 4.0) * 45);
+      if ((s.revNewHighMonths || 0) >= 3) sopScore += 10;
+      if ((s.opMarginNewHighQuarters || 0) >= 3) sopScore += 8;
+      if ((s.epsNewHighQuarters || 0) >= 3) sopScore += 7;
+      if (s.isInflection) sopScore += 8;
+      if (isBullMa) sopScore += 8;
+      if (hasVolSurge) sopScore += 5;
+      if (hasTrustBuy) sopScore += 7;
+      if (hasForeignBuy) sopScore += 4;
+      if (valuationLevel === 'CHEAP') sopScore += 6;
+      else if (valuationLevel === 'EXPENSIVE') sopScore -= 6;
+      sopScore = Math.max(10, Math.min(99, Math.round(sopScore)));
+
+      scored.push({
+        ...s,
+        sopScore,
+        hasMomentumOrChip,
+        valuationLevel,
+        valuationLabel,
+        badges: badges.slice(0, 4)
+      });
+    }
+
+    scored.sort((a, b) => (b.sopScore - a.sopScore) || ((b.doubleArrow || 0) - (a.doubleArrow || 0)));
+    const actionableCount = scored.filter((x) => x.valuationLevel !== 'EXPENSIVE').length;
+
+    return {
+      style,
+      baseline,
+      funnel: {
+        total: universe.length,
+        step2Fundamental: step2Pool.length,
+        step3Momentum: momentumCount,
+        step4Actionable: actionableCount
+      },
+      items: scored.slice(0, limit)
     };
   },
 
