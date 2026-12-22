@@ -987,6 +987,50 @@ export const GoodStockCore = {
    * - 'trend': 趨勢選股
    * - 'newhigh': 創新高選股 (五面向共振)
    */
+  /**
+   * Detect universe-wide latest baseline quarter & revenue month with sufficient coverage.
+   */
+  getUniverseBaselinePeriods(state) {
+    const list = this.getEnrichedUniverse(state);
+    const qCounts = new Map();
+    const mCounts = new Map();
+
+    for (const s of list) {
+      const qList = Array.isArray(s.quarters) ? s.quarters : [];
+      if (qList.length > 0) {
+        const qLabel = String(qList[qList.length - 1]?.q || '').trim();
+        if (qLabel) qCounts.set(qLabel, (qCounts.get(qLabel) || 0) + 1);
+      }
+      const mList = Array.isArray(s.monthlyRevenues) ? s.monthlyRevenues : [];
+      if (mList.length > 0) {
+        const rawYm = String(mList[mList.length - 1]?.ym || '').trim().replace('-', '/');
+        if (rawYm) mCounts.set(rawYm, (mCounts.get(rawYm) || 0) + 1);
+      }
+    }
+
+    const pickLatestSufficient = (map, fallback) => {
+      const entries = Array.from(map.entries());
+      if (!entries.length) return { period: fallback, count: 0 };
+      const maxCount = Math.max(...entries.map(([, c]) => c));
+      const minThreshold = Math.max(1, Math.floor(maxCount * 0.3));
+      const qualified = entries.filter(([, c]) => c >= minThreshold);
+      qualified.sort((a, b) => b[0].localeCompare(a[0]));
+      return { period: qualified[0][0], count: qualified[0][1] };
+    };
+
+    const qRes = pickLatestSufficient(qCounts, '2026Q3');
+    const mRes = pickLatestSufficient(mCounts, '2026/11');
+    return {
+      baseQuarter: qRes.period,
+      quarterCount: qRes.count,
+      baseMonth: mRes.period,
+      monthCount: mRes.count
+    };
+  },
+
+  /**
+   * Multi-mode Stock Screener Engine
+   */
   screenStocks(state, mode = 'six_indicators', filters = {}) {
     let list = this.getEnrichedUniverse(state);
 

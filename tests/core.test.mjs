@@ -1213,4 +1213,6 @@ test('GoodStockUI renders upgraded strong, trend, and newhigh screener controls 
   assert.ok(cNh.innerHTML.includes('id="nh-rev"'));
   assert.ok(cNh.innerHTML.includes('id="nh-vol"'));
   assert.ok(cNh.innerHTML.includes('data-nh-preset="CLEAR"'));
+  assert.ok(cNh.innerHTML.includes('基準季'));
+  assert.ok(cNh.innerHTML.includes('基準月'));
 });

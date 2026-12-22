@@ -951,6 +951,7 @@ export class GoodStockUI {
     const c1Days = Number(f.cond1Days) > 0 ? Number(f.cond1Days) : 5;
     const rawResults = GoodStockCore.screenStocks(state, 'strong', f);
     const results = this._sortResults('strong', rawResults, c1Days);
+    const baseline = GoodStockCore.getUniverseBaselinePeriods(state);
     this.lastScreenerCodes = results.map((s) => s.code);
     const visible = results.slice(0, this.pageLimit.strong || 50);
 
@@ -1003,8 +1004,8 @@ export class GoodStockUI {
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div>
-            <div class="card-title">近期強勢股篩選結果</div>
-            <div class="text-muted" style="font-size:12px; margin-top:2px;">${summaryText}</div>
+            <div class="card-title">近期強勢股篩選結果（季度 ${baseline.baseQuarter} ｜ 營收 ${baseline.baseMonth}）</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">${summaryText} ｜ 基準季 ${baseline.baseQuarter}（${baseline.quarterCount} 家）、基準月 ${baseline.baseMonth}（${baseline.monthCount} 家）</div>
           </div>
           <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">${results.length} 家</span>
         </div>
@@ -1176,6 +1177,7 @@ export class GoodStockUI {
     const f = this.trendFilters;
     const rawResults = GoodStockCore.screenStocks(state, 'trend', f);
     const results = this._sortResults('trend', rawResults);
+    const baseline = GoodStockCore.getUniverseBaselinePeriods(state);
     this.lastScreenerCodes = results.map((s) => s.code);
 
     const condParts = [];
@@ -1233,8 +1235,8 @@ export class GoodStockUI {
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div>
-            <div class="card-title">趨勢選股篩選結果</div>
-            <div class="text-muted" style="font-size:12px; margin-top:2px;">使用條件：${summaryText}</div>
+            <div class="card-title">趨勢選股篩選結果（季度 ${baseline.baseQuarter} ｜ 營收 ${baseline.baseMonth}）</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">使用條件：${summaryText} ｜ 基準季 ${baseline.baseQuarter}（${baseline.quarterCount} 家）、基準月 ${baseline.baseMonth}（${baseline.monthCount} 家）</div>
           </div>
           <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">${results.length} 家</span>
         </div>
@@ -1280,6 +1282,7 @@ export class GoodStockUI {
     const f = this.newHighFilters;
     const rawResults = GoodStockCore.screenStocks(state, 'newhigh', f);
     const results = this._sortResults('newhigh', rawResults);
+    const baseline = GoodStockCore.getUniverseBaselinePeriods(state);
     this.lastScreenerCodes = results.map((s) => s.code);
 
     const condParts = [];
@@ -1327,8 +1330,8 @@ export class GoodStockUI {
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div>
-            <div class="card-title">創新高選股篩選結果</div>
-            <div class="text-muted" style="font-size:12px; margin-top:2px;">使用條件：${summaryText}</div>
+            <div class="card-title">創新高選股篩選結果（季度 ${baseline.baseQuarter} ｜ 營收 ${baseline.baseMonth}）</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">使用條件：${summaryText} ｜ 基準季 ${baseline.baseQuarter}（${baseline.quarterCount} 家）、基準月 ${baseline.baseMonth}（${baseline.monthCount} 家）</div>
           </div>
           <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">${results.length} 家</span>
         </div>
