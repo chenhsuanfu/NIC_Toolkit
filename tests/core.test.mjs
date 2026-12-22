@@ -1216,3 +1216,37 @@ test('GoodStockUI renders upgraded strong, trend, and newhigh screener controls 
   assert.ok(cNh.innerHTML.includes('基準季'));
   assert.ok(cNh.innerHTML.includes('基準月'));
 });
+
+test('GoodStockCore computes true YTD cumulative revenue YoY (latestCumYoY) from monthly history', async () => {
+  const { GoodStockCore } = await import('../tools/goodstock/core.js');
+  const prevIdx = GoodStockCore._universeIndex;
+  GoodStockCore._universeIndex = {
+    updatedAt: '2026-12-22',
+    stocks: [
+      {
+        code: '9992',
+        name: '累計測試',
+        market: 'TWSE',
+        industry: '電子',
+        price: 100,
+        monthlyRevenues: [
+          { ym: '2025-01', revM: 100, yoy: 0, cumYoY: 0 },
+          { ym: '2025-02', revM: 100, yoy: 0, cumYoY: 0 },
+          { ym: '2026-01', revM: 120, yoy: 20, cumYoY: 20 },
+          { ym: '2026-02', revM: 180, yoy: 80, cumYoY: 80 } // stale cumYoY=80, true YTD is (300-200)/200 = 50%
+        ],
+        quarters: [{ q: '2026Q3', opMargin: 15, eps: 2 }]
+      }
+    ]
+  };
+  GoodStockCore._enrichedCache = null;
+  try {
+    const u = GoodStockCore.getEnrichedUniverse({});
+    const s = u.find((x) => x.code === '9992');
+    assert.equal(s.latestRevYoY, 80);
+    assert.equal(s.latestCumYoY, 50);
+  } finally {
+    GoodStockCore._universeIndex = prevIdx;
+    GoodStockCore._enrichedCache = null;
+  }
+});

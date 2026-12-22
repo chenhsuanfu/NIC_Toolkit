@@ -97,7 +97,16 @@ def fetch_stock_full_financials(code: str, start_q: str, start_m: str) -> tuple:
         pm = ym_map.get(prev_m_ym, 0)
         yoy = round(((cur - py) / py) * 100, 2) if py > 0 else 0.0
         mom = round(((cur - pm) / pm) * 100, 2) if pm > 0 else 0.0
-        monthly_revs.append({"ym": ym, "month": ym, "revM": cur, "mom": mom, "yoy": yoy, "cumYoY": yoy})
+        # Compute true YTD cumulative revenue YoY (1..m of year y vs 1..m of year y-1)
+        cur_ytd_keys = [f"{y}-{mm:02d}" for mm in range(1, m + 1)]
+        prev_ytd_keys = [f"{y - 1}-{mm:02d}" for mm in range(1, m + 1)]
+        if all(k in ym_map for k in cur_ytd_keys) and all(k in ym_map for k in prev_ytd_keys):
+            cur_ytd = sum(ym_map[k] for k in cur_ytd_keys)
+            prev_ytd = sum(ym_map[k] for k in prev_ytd_keys)
+            cum_yoy = round(((cur_ytd - prev_ytd) / prev_ytd) * 100, 2) if prev_ytd > 0 else yoy
+        else:
+            cum_yoy = yoy
+        monthly_revs.append({"ym": ym, "month": ym, "revM": cur, "mom": mom, "yoy": yoy, "cumYoY": cum_yoy})
 
     # 2. Quarterly income statements
     fin_rows = fetch_finmind("TaiwanStockFinancialStatements", code, start_q)
@@ -324,6 +333,7 @@ def main():
     today_str = datetime.now().strftime("%Y-%m-%d")
     start_q = (datetime.now() - timedelta(days=365 * 3)).strftime("%Y-%m-%d")
     start_m = (datetime.now() - timedelta(days=365 * 2 + 90)).strftime("%Y-%m-01")
+    start_p = (datetime.now() - timedelta(days=110)).strftime("%Y-%m-%d")
 
     candidates = sorted(
         stocks_map.values(),
@@ -339,6 +349,24 @@ def main():
                 s["monthlyRevenues"] = m_revs
             if q_list:
                 s["quarters"] = q_list
+            # Backfill 65-day daily price & volume series if not yet accumulated
+            if len(s.get("recentPrices") or []) < 60:
+                p_rows = fetch_finmind("TaiwanStockPrice", code, start_p)
+                if p_rows:
+                    p_rows = sorted(p_rows, key=lambda r: str(r.get("date") or ""))[-65:]
+                    rp = [round(float(r.get("close") or 0), 2) for r in p_rows if float(r.get("close") or 0) > 0]
+                    rv = [int(round(float(r.get("Trading_Volume") or 0) / 1000.0)) for r in p_rows if float(r.get("close") or 0) > 0]
+                    if rp:
+                        s["recentPrices"] = rp
+                        s["recentVolumes"] = rv
+                        s["volumeLots"] = rv[-1] if rv else s.get("volumeLots", 0)
+                        s["lastPriceDate"] = str(p_rows[-1].get("date") or today_str)
+                        if len(rp) >= 10:
+                            s["ma10"] = round(sum(rp[-10:]) / 10.0, 2)
+                        if len(rp) >= 20:
+                            s["ma20"] = round(sum(rp[-20:]) / 20.0, 2)
+                        if len(rp) >= 60:
+                            s["ma60"] = round(sum(rp[-60:]) / 60.0, 2)
             s["finSyncedAt"] = today_str
             synced_now += 1
             if synced_now % 20 == 0:

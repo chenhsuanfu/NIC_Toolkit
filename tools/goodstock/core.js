@@ -211,6 +211,36 @@ export const GoodStockCore = {
       const m0 = mList[mList.length - 1] || {};
       const doubleArrow = round2(toNum(m0.yoy) + toNum(q0.opMargin));
 
+      // Compute true YTD cumulative revenue YoY when sufficient monthly history is present
+      let computedCumYoY = toNum(m0.cumYoY);
+      const latestYmStr = String(m0.ym || m0.month || '').trim().replace('/', '-');
+      const ymMatch = latestYmStr.match(/^(\d{4})-(\d{2})$/);
+      if (ymMatch && mList.length >= 2) {
+        const curY = Number(ymMatch[1]);
+        const curM = Number(ymMatch[2]);
+        const ymRevMap = new Map();
+        for (const item of mList) {
+          const k = String(item.ym || item.month || '').trim().replace('/', '-');
+          if (/^\d{4}-\d{2}$/.test(k)) ymRevMap.set(k, toNum(item.revM, 0));
+        }
+        let curYtd = 0;
+        let prevYtd = 0;
+        let hasFullYtd = true;
+        for (let mm = 1; mm <= curM; mm++) {
+          const kCur = `${curY}-${String(mm).padStart(2, '0')}`;
+          const kPrev = `${curY - 1}-${String(mm).padStart(2, '0')}`;
+          if (!ymRevMap.has(kCur) || !ymRevMap.has(kPrev)) {
+            hasFullYtd = false;
+            break;
+          }
+          curYtd += ymRevMap.get(kCur);
+          prevYtd += ymRevMap.get(kPrev);
+        }
+        if (hasFullYtd && prevYtd > 0) {
+          computedCumYoY = round2(((curYtd - prevYtd) / prevYtd) * 100);
+        }
+      }
+
       const prices = Array.isArray(s.recentPrices) ? s.recentPrices.map((v) => toNum(v, NaN)).filter((v) => Number.isFinite(v) && v > 0) : [];
       const vols = Array.isArray(s.recentVolumes) ? s.recentVolumes.map((v) => toNum(v, NaN)).filter((v) => Number.isFinite(v) && v >= 0) : [];
 
@@ -302,7 +332,7 @@ export const GoodStockCore = {
         latestRevM: toNum(m0.revM),
         latestRevMoM: toNum(m0.mom),
         latestRevYoY: toNum(m0.yoy),
-        latestCumYoY: toNum(m0.cumYoY),
+        latestCumYoY: computedCumYoY,
         ttmEps,
         pe,
         doubleArrow,
