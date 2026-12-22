@@ -1085,15 +1085,15 @@ export class TwseRadarUI {
           <div class="form-grid">
             <div class="form-group">
               <label class="form-label">外資期貨 5 日空單急增 (口)</label>
-              <input type="number" name="futDelta5d" min="-25000" max="-1000" step="500" class="form-control font-mono" value="${params.futDelta5d}" />
+              <input type="number" name="futDelta5d" min="-25000" max="-1000" step="1" class="form-control font-mono" value="${params.futDelta5d}" />
             </div>
             <div class="form-group">
               <label class="form-label">外資期貨分位數 (%)</label>
-              <input type="number" name="futQ" min="5" max="40" step="1" class="form-control font-mono" value="${params.futQ}" />
+              <input type="number" name="futQ" min="5" max="40" step="any" class="form-control font-mono" value="${params.futQ}" />
             </div>
             <div class="form-group">
               <label class="form-label">外資現貨 5 日分位數 (%)</label>
-              <input type="number" name="spotQ" min="5" max="40" step="1" class="form-control font-mono" value="${params.spotQ}" />
+              <input type="number" name="spotQ" min="5" max="40" step="any" class="form-control font-mono" value="${params.spotQ}" />
             </div>
             <div class="form-group">
               <label class="form-label">趨勢均線天數 (MA)</label>
@@ -1105,19 +1105,19 @@ export class TwseRadarUI {
             </div>
             <div class="form-group">
               <label class="form-label">帶量長黑單日跌幅 (%)</label>
-              <input type="number" name="dropPct" min="-5" max="-0.5" step="0.1" class="form-control font-mono" value="${params.dropPct}" />
+              <input type="number" name="dropPct" min="-5" max="-0.5" step="any" class="form-control font-mono" value="${params.dropPct}" />
             </div>
             <div class="form-group">
               <label class="form-label">放量倍數 (vs 均量)</label>
-              <input type="number" name="volMult" min="0.8" max="2.5" step="0.05" class="form-control font-mono" value="${params.volMult}" />
+              <input type="number" name="volMult" min="0.8" max="2.5" step="any" class="form-control font-mono" value="${params.volMult}" />
             </div>
             <div class="form-group">
               <label class="form-label">20 日波動率警戒分位數 (%)</label>
-              <input type="number" name="volQ" min="60" max="98" step="1" class="form-control font-mono" value="${params.volQ}" />
+              <input type="number" name="volQ" min="60" max="98" step="any" class="form-control font-mono" value="${params.volQ}" />
             </div>
             <div class="form-group">
               <label class="form-label">估算融資維持率警戒線 (%)</label>
-              <input type="number" name="maintTh" min="140" max="175" step="1" class="form-control font-mono" value="${params.maintTh}" />
+              <input type="number" name="maintTh" min="140" max="175" step="any" class="form-control font-mono" value="${params.maintTh}" />
             </div>
             <div class="form-group">
               <label class="form-label">融資背離觀察天數</label>
@@ -1125,13 +1125,13 @@ export class TwseRadarUI {
             </div>
             <div class="form-group">
               <label class="form-label">動態門檻滾動視窗 (交易日)</label>
-              <input type="number" name="window" min="60" max="504" step="10" class="form-control font-mono" value="${params.window}" />
+              <input type="number" name="window" min="60" max="504" step="1" class="form-control font-mono" value="${params.window}" />
             </div>
             <div class="form-group">
               <label class="form-label">大跌驗證前瞻天數 / 門檻 (%)</label>
               <div style="display:flex; gap:6px;">
                 <input type="number" name="fwdDays" min="5" max="40" step="1" class="form-control font-mono" value="${params.fwdDays}" title="前瞻天數" />
-                <input type="number" name="crashPct" min="-20" max="-3" step="0.5" class="form-control font-mono" value="${params.crashPct}" title="大跌門檻%" />
+                <input type="number" name="crashPct" min="-20" max="-3" step="any" class="form-control font-mono" value="${params.crashPct}" title="大跌門檻%" />
               </div>
             </div>
           </div>

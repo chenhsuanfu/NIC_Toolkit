@@ -1333,3 +1333,8 @@ test('StockCore.getUnifiedTradeRecords computes strategyStats win rate and PnL b
   assert.equal(sopStat.winRatePct, 100);
   assert.equal(sopStat.realizedTwd, 6000);
 });
+
+test('TwseRadarUI params form uses step="1" for window so default 252 passes HTML5 validation', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'tools/twse-radar/ui.js'), 'utf8');
+  assert.ok(src.includes('name="window" min="60" max="504" step="1"'), 'window input should allow 252 with step=1');
+});
