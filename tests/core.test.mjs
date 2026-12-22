@@ -961,3 +961,160 @@ test('TwseRadarUI renders clickable 5 factor cards and expands inline detail pan
   assert.equal(ui.handleEscape(), true);
   assert.equal(ui.selectedFactorKey, null);
 });
+
+test('GAS readSalarySheet_ parses N_薪資 rows, sorts newest first, and computes salaryAnnual', () => {
+  const { ctx } = loadGasContext();
+  const mockAssetSS = {
+    getSheetByName(name) {
+      if (name !== 'N_薪資') return null;
+      return {
+        getDataRange: () => ({
+          getDisplayValues: () => [
+            ['年_薪資', '年', '月', '項目', '日期', '薪資(實領)', '明細', '大筆花費', '支出', '銀行明細', '備註'],
+            ['2026', '2026', '11', '績效獎金', '2026-11-13', '$287,959', '', '', '', '', ''],
+            ['2026', '2026', '12', '11月薪水', '2026-12-05', '$70,500', '員工持股4000+4000', '', '', '', '最新入帳'],
+            ['', '', '', '', '', '', '', '', '', '', '']
+          ]
+        })
+      };
+    }
+  };
+
+  const res = JSON.parse(JSON.stringify(ctx.readSalarySheet_(mockAssetSS)));
+  assert.equal(res.salaryRecords.length, 2);
+  assert.equal(res.salaryRecords[0].date, '2026-12-05');
+  assert.equal(res.salaryRecords[0].amount, 70500);
+  assert.equal(res.salaryRecords[0].item, '11月薪水');
+  assert.equal(res.salaryRecords[1].date, '2026-11-13');
+  assert.equal(res.salaryAnnual.length, 1);
+  assert.equal(res.salaryAnnual[0].year, 2026);
+  assert.equal(res.salaryAnnual[0].annualSalary, 358459);
+});
+
+test('AssetCore.getSalaryData prioritizes cloud salaryRecords and computes annualList dynamically when salaryAnnual is empty', async () => {
+  const { AssetCore } = await import('../tools/asset-tracker/core.js');
+  const state = {
+    asset: {
+      salaryRecords: [
+        { yearTag: '2026', year: 2026, month: 12, item: '11月薪水', date: '2026-12-05', amount: 70500 },
+        { yearTag: '2026', year: 2026, month: 11, item: '績效獎金', date: '2026-11-13', amount: 287959 }
+      ],
+      salaryAnnual: []
+    }
+  };
+
+  const out = AssetCore.getSalaryData(state);
+  assert.equal(out.totalRecordsCount, 2);
+  assert.equal(out.records[0].date, '2026-12-05');
+  assert.equal(out.annualList.length, 1);
+  assert.equal(out.annualList[0].year, 2026);
+  assert.equal(out.annualList[0].annualSalary, 358459);
+  assert.equal(out.annualList[0].baseTotal, 70500);
+  assert.equal(out.annualList[0].bonusTotal, 287959);
+});
+
+test('index.html protects open expense/log/salary/trade forms from cloud-pull rerender wipe', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  assert.ok(html.includes('hasOpenForm'), 'index.html should check hasOpenForm');
+  assert.ok(html.includes('#form-add-expense'), 'index.html should protect expense form');
+  assert.ok(html.includes('#form-add-log'), 'index.html should protect log form');
+  assert.ok(html.includes('#form-add-salary'), 'index.html should protect salary form');
+  assert.ok(html.includes("(isEditingInView || hasOpenForm) && reason === 'cloud-pull'"));
+});
+
+test('StockCore.getUnifiedTradeRecords merges BUY/SELL timeline, computes realized PnL, and filters cleanly', async () => {
+  const { StockCore } = await import('../tools/stock-tracker/core.js');
+  const state = {
+    stock: {
+      fx: [{ '幣別': 'USD', '匯率': '32' }],
+      settings: [],
+      recentTrades: [
+        { id: 'T1', '代號': '2330.TW', '市場': 'TW', '類型': '防禦型', '券商': 'B', '進場日': '2026-10-01', '進場價': '1000', '進場股數': '100', '備註': '加碼台積' },
+        { id: 'T2', '代號': 'NVDA', '市場': 'US', '類型': '進攻型', '券商': 'FT', '進場日': '2025-08-15', '進場價': '100', '進場股數': '10', '備註': 'AI主軸' }
+      ],
+      recentExits: [
+        { id: 'E1', '交易id': 'T1', '出場日': '2026-12-10', '出場價': '1100', '出場股數': '50', '備註': '部分獲利了結' }
+      ]
+    }
+  };
+
+  const all = StockCore.getUnifiedTradeRecords(state);
+  assert.equal(all.summary.totalCount, 3);
+  assert.equal(all.summary.buyCount, 2);
+  assert.equal(all.summary.sellCount, 1);
+  assert.equal(all.summary.realizedTwd, 5000); // (1100 - 1000) * 50
+  assert.equal(all.records[0].side, 'SELL'); // newest date 2026-12-10
+  assert.equal(all.records[0].symbol, '2330.TW');
+  assert.deepEqual(all.years, ['2026', '2025']);
+
+  const sellOnly = StockCore.getUnifiedTradeRecords(state, { side: 'SELL' });
+  assert.equal(sellOnly.records.length, 1);
+  assert.equal(sellOnly.records[0].realizedTwd, 5000);
+
+  const byYear = StockCore.getUnifiedTradeRecords(state, { year: '2025' });
+  assert.equal(byYear.records.length, 1);
+  assert.equal(byYear.records[0].symbol, 'NVDA');
+
+  const byQuery = StockCore.getUnifiedTradeRecords(state, { query: 'nvda' });
+  assert.equal(byQuery.records.length, 1);
+  assert.equal(byQuery.records[0].symbol, 'NVDA');
+});
+
+test('StockTrackerUI renders unified trades tab with summary cards, filters, and search input', async () => {
+  const { StockTrackerUI } = await import('../tools/stock-tracker/ui.js');
+  const ui = new StockTrackerUI();
+  ui.activeTab = 'trades';
+  const container = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+  const state = {
+    stock: {
+      fx: [{ '幣別': 'USD', '匯率': '32' }],
+      settings: [],
+      overview: [],
+      watchlist: [],
+      recentTrades: [
+        { id: 'T1', '代號': '2330.TW', '市場': 'TW', '類型': '防禦型', '券商': 'B', '進場日': '2026-10-01', '進場價': '1000', '進場股數': '100', '備註': '測試買進' }
+      ],
+      recentExits: [
+        { id: 'E1', '交易id': 'T1', '出場日': '2026-12-10', '出場價': '1100', '出場股數': '50', '備註': '測試賣出' }
+      ]
+    }
+  };
+
+  ui.render(container, state, { getState: () => state, getConfig: () => ({}) }, () => {});
+  assert.ok(container.innerHTML.includes('data-tab="trades"'));
+  assert.ok(container.innerHTML.includes('股票交易紀錄（買進 + 賣出時間軸）'));
+  assert.ok(container.innerHTML.includes('id="input-trade-search"'));
+  assert.ok(container.innerHTML.includes('id="trades-table-container"'));
+  assert.ok(container.innerHTML.includes('2330.TW'));
+  assert.ok(container.innerHTML.includes('測試賣出'));
+});
+
+test('TwseRadarCore persists params to dedicated lightweight key even if main cache quota throws', async () => {
+  const { TwseRadarCore, RADAR_STORAGE_KEY, RADAR_PARAMS_STORAGE_KEY } = await import('../tools/twse-radar/core.js');
+  const mem = new Map();
+  const prevLS = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => {
+      if (k === RADAR_STORAGE_KEY) throw new Error('QuotaExceededError');
+      mem.set(k, String(v));
+    },
+    removeItem: (k) => mem.delete(k)
+  };
+  try {
+    TwseRadarCore.updateParams({ fwdDays: 15, crashPct: -8 });
+    assert.ok(mem.has(RADAR_PARAMS_STORAGE_KEY), 'dedicated params key should be written');
+    const reloaded = TwseRadarCore.loadCache();
+    assert.equal(reloaded.params.fwdDays, 15);
+    assert.equal(reloaded.params.crashPct, -8);
+  } finally {
+    if (prevLS === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prevLS;
+  }
+});
+
+test('store.js _checkUrlPairing guards decoded.radar with !isSameAppliedPair', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'core/store.js'), 'utf8');
+  assert.ok(src.includes("if (decoded.radar && typeof decoded.radar === 'object' && !isSameAppliedPair)"));
+  assert.ok(src.includes("localStorage.setItem('nic_twse_radar_params_v1'"));
+});

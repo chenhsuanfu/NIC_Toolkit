@@ -1,6 +1,7 @@
 import { agentBridge } from '../../core/agent-bridge.js';
 
 export const RADAR_STORAGE_KEY = 'nic_twse_radar_v1';
+export const RADAR_PARAMS_STORAGE_KEY = 'nic_twse_radar_params_v1';
 export const LEGACY_TOKEN_KEY = 'twse_radar_finmind_token';
 
 export const DEFAULT_PARAMS = {
@@ -1254,6 +1255,14 @@ export const TwseRadarCore = {
       } catch (_) {}
     }
 
+    let dedicatedParams = null;
+    if (ls) {
+      try {
+        const rawP = ls.getItem(RADAR_PARAMS_STORAGE_KEY);
+        if (rawP) dedicatedParams = JSON.parse(rawP);
+      } catch (_) {}
+    }
+
     let legacyToken = '';
     if (ls) {
       try {
@@ -1261,7 +1270,7 @@ export const TwseRadarCore = {
       } catch (_) {}
     }
 
-    const params = normalizeParams(parsed.params || {});
+    const params = normalizeParams(dedicatedParams || parsed.params || {});
     const finmindToken = parsed.finmindToken || legacyToken || '';
     const rawData = Array.isArray(parsed.rawData) && parsed.rawData.length >= 80 ? parsed.rawData : null;
     const dataMeta = rawData ? inferDataMeta(rawData, parsed.dataMeta || {}) : { ...DEFAULT_DATA_META, ...(parsed.dataMeta || {}) };
@@ -1282,10 +1291,17 @@ export const TwseRadarCore = {
       latestSummary: patch.latestSummary !== undefined ? patch.latestSummary : current.latestSummary
     };
 
+    // Always persist lightweight params & token first so large rawData quota errors never drop user settings
     try {
-      ls.setItem(RADAR_STORAGE_KEY, JSON.stringify(next));
+      ls.setItem(RADAR_PARAMS_STORAGE_KEY, JSON.stringify(next.params));
+    } catch (_) {}
+    try {
       if (next.finmindToken) ls.setItem(LEGACY_TOKEN_KEY, next.finmindToken);
       else ls.removeItem(LEGACY_TOKEN_KEY);
+    } catch (_) {}
+
+    try {
+      ls.setItem(RADAR_STORAGE_KEY, JSON.stringify(next));
     } catch (_) {
       try {
         const light = { ...next, rawData: null };

@@ -353,6 +353,74 @@ function doPost(e) {
           syncedIds.push(mut.id);
           break;
         }
+        case 'asset.appendSalary': {
+          const sh = assetSS.getSheetByName('N_薪資');
+          if (!sh) throw new Error('F&S 試算表找不到「N_薪資」分頁');
+          const lastCol = Math.max(sh.getLastColumn(), 11);
+          const headers = sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map((h) => String(h).trim());
+          const yr = Number(p.year || 0) || '';
+          const mo = Number(p.month || 0) || '';
+          const amt = Number(p.amount ?? 0);
+          const spendAmt = Number(p.spendAmount ?? 0);
+          const dateStr = String(p.date || Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd'));
+          const yearTag = String(p.yearTag || yr || dateStr.slice(0, 4));
+          const item = String(p.item || '月薪水');
+          const detail = String(p.detail || '');
+          const bigSpend = String(p.bigSpend || '');
+          const bankDetail = String(p.bankDetail || '');
+          const note = String(p.note || '');
+          const aliasMap = {
+            '年_薪資': yearTag,
+            '年度標籤': yearTag,
+            '年度': yearTag,
+            'yearTag': yearTag,
+            '年__日期': yr,
+            '年_日期': yr,
+            '年': yr,
+            '年份': yr,
+            'year': yr,
+            '月': mo,
+            '月份': mo,
+            'month': mo,
+            '項目': item,
+            '類別': item,
+            'item': item,
+            '日期': dateStr,
+            '入帳日期': dateStr,
+            '發薪日': dateStr,
+            'date': dateStr,
+            '薪資(實領)': amt,
+            '薪資（實領）': amt,
+            '金額': amt,
+            '實領金額': amt,
+            '薪資': amt,
+            '實領': amt,
+            'amount': amt,
+            '明細': detail,
+            '說明': detail,
+            'detail': detail,
+            '大筆花費': bigSpend,
+            '大額支出': bigSpend,
+            '支出項目': bigSpend,
+            'bigSpend': bigSpend,
+            '支出': spendAmt,
+            '支出金額': spendAmt,
+            '大額支出金額': spendAmt,
+            'spendAmount': spendAmt,
+            '銀行明細': bankDetail,
+            '帳戶': bankDetail,
+            'bankDetail': bankDetail,
+            '備註': note,
+            'note': note
+          };
+          const matchedCount = headers.filter((h) => Object.prototype.hasOwnProperty.call(aliasMap, h)).length;
+          const row = matchedCount > 0
+            ? headers.map((h) => (Object.prototype.hasOwnProperty.call(aliasMap, h) ? aliasMap[h] : ''))
+            : [yearTag, yr, mo, item, dateStr, amt, detail, bigSpend, spendAmt, bankDetail, note];
+          sh.appendRow(row);
+          syncedIds.push(mut.id);
+          break;
+        }
         case 'stock.updatePrices': {
           updateStockPrices_(stockSS, p);
           syncedIds.push(mut.id);
@@ -416,10 +484,119 @@ function readSheetObjects_(ss, sheetName, limit = 0, fromBottom = false) {
   return list;
 }
 
+function readSalarySheet_(assetSS) {
+  const sh = assetSS.getSheetByName('N_薪資');
+  if (!sh) return { salaryRecords: [], salaryAnnual: [] };
+  const rows = sh.getDataRange().getDisplayValues();
+  if (rows.length < 2) return { salaryRecords: [], salaryAnnual: [] };
+
+  const headers = rows[0].map((h) => String(h || '').trim());
+  const findCol = function (aliases, fallbackIdx) {
+    for (var i = 0; i < aliases.length; i++) {
+      var idx = headers.indexOf(aliases[i]);
+      if (idx !== -1) return idx;
+    }
+    return fallbackIdx;
+  };
+  const parseNum = function (val) {
+    if (val === undefined || val === null || val === '') return 0;
+    const cleaned = String(val).replace(/[$,\sNT元]/gi, '');
+    const n = Number(cleaned);
+    return isFinite(n) ? n : 0;
+  };
+
+  const cYearTag = findCol(['年_薪資', '年度標籤', '年度', 'yearTag'], 0);
+  const cYear = findCol(['年__日期', '年_日期', '年', '年份', 'year'], 1);
+  const cMonth = findCol(['月', '月份', 'month'], 2);
+  const cItem = findCol(['項目', '類別', 'item'], 3);
+  const cDate = findCol(['日期', '入帳日期', '發薪日', 'date'], 4);
+  const cAmount = findCol(['薪資(實領)', '薪資（實領）', '金額', '實領金額', '薪資', '實領', 'amount'], 5);
+  const cDetail = findCol(['明細', '說明', 'detail'], 6);
+  const cBigSpend = findCol(['大筆花費', '大額支出', '支出項目', 'bigSpend'], 7);
+  const cSpendAmt = findCol(['支出', '支出金額', '大額支出金額', 'spendAmount'], 8);
+  const cBankDetail = findCol(['銀行明細', '帳戶', 'bankDetail'], 9);
+  const cNote = findCol(['備註', 'note'], 10);
+
+  const records = [];
+  const annualMap = {};
+
+  for (var r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    const getCell = function (idx) {
+      return (idx >= 0 && idx < row.length && row[idx] !== undefined) ? String(row[idx]).trim() : '';
+    };
+    const dateStr = getCell(cDate);
+    const item = getCell(cItem);
+    const amount = parseNum(getCell(cAmount));
+    const yearTagRaw = getCell(cYearTag);
+
+    // Skip blank or non-salary rows
+    if (!dateStr && !item && amount <= 0) continue;
+    if (amount <= 0 && !item) continue;
+
+    let yr = Math.round(parseNum(getCell(cYear)));
+    let mo = Math.round(parseNum(getCell(cMonth)));
+    const dateMatch = dateStr.match(/^(\d{4})[-/](\d{1,2})/);
+    if (!yr && dateMatch) yr = Number(dateMatch[1]);
+    if (!yr) {
+      const tagMatch = yearTagRaw.match(/^(\d{4})/);
+      if (tagMatch) yr = Number(tagMatch[1]);
+    }
+    if (!mo && dateMatch) mo = Number(dateMatch[2]);
+
+    const yearTag = yearTagRaw || (yr ? String(yr) : '');
+    const rec = {
+      yearTag: yearTag,
+      year: yr || 0,
+      month: mo || 0,
+      item: item,
+      date: dateStr,
+      amount: amount,
+      detail: getCell(cDetail),
+      bigSpend: getCell(cBigSpend),
+      spendAmount: parseNum(getCell(cSpendAmt)),
+      bankDetail: getCell(cBankDetail),
+      note: getCell(cNote)
+    };
+    records.push(rec);
+
+    if (yr >= 2000 && yr <= 2100) {
+      if (!annualMap[yr]) {
+        annualMap[yr] = { year: yr, annualSalary: 0, monthlyAvg: 0, estimatedAnnual: 0, estimatedMonthly: 0, _months: {} };
+      }
+      annualMap[yr].annualSalary += amount;
+      if (mo >= 1 && mo <= 12) annualMap[yr]._months[mo] = true;
+    }
+  }
+
+  records.sort(function (a, b) {
+    const da = String(a.date || '');
+    const db = String(b.date || '');
+    return db.localeCompare(da);
+  });
+
+  const salaryAnnual = Object.keys(annualMap)
+    .map(function (k) {
+      const entry = annualMap[k];
+      const monthCount = Object.keys(entry._months).length || 12;
+      return {
+        year: entry.year,
+        annualSalary: Math.round(entry.annualSalary),
+        monthlyAvg: Math.round(entry.annualSalary / Math.min(Math.max(monthCount, 1), 12)),
+        estimatedAnnual: 0,
+        estimatedMonthly: 0
+      };
+    })
+    .sort(function (a, b) { return a.year - b.year; });
+
+  return { salaryRecords: records, salaryAnnual: salaryAnnual };
+}
+
 function buildFullSnapshot_() {
   const cfg = getConfig_();
   const stockSS = SpreadsheetApp.openById(cfg.stockSheetId);
   const assetSS = SpreadsheetApp.openById(cfg.assetSheetId);
+  const salaryData = readSalarySheet_(assetSS);
 
   return {
     generatedAt: new Date().toISOString(),
@@ -442,7 +619,9 @@ function buildFullSnapshot_() {
       recentExpenses: readSheetObjects_(assetSS, '開銷明細', 0, false),
       snapshots: readSheetObjects_(assetSS, '資產快照', 36, true),
       salaryHistory: readSheetObjects_(assetSS, '薪資歷史', 20, false),
-      cashflowHistory: readSheetObjects_(assetSS, '收支歷史', 36, true)
+      cashflowHistory: readSheetObjects_(assetSS, '收支歷史', 36, true),
+      salaryRecords: salaryData.salaryRecords,
+      salaryAnnual: salaryData.salaryAnnual
     }
   };
 }
@@ -471,48 +650,79 @@ function updateStockPrices_(stockSS, payload) {
     }
   }
 
-  // 1. Batch-update 『行情』 (C:自動價, F:更新時間) without touching D(手動價) or E(採用價公式)
+  // 1. Batch-update 『行情』: NEVER touch C(自動價公式) or E(採用價公式).
+  //    Always write refreshed prices into D(手動價) and update F(更新時間), skipping only if D/F itself has a formula.
   var quoteSheet = stockSS.getSheetByName('行情');
   if (quoteSheet && quoteSheet.getLastRow() >= 2) {
     var qNumRows = quoteSheet.getLastRow() - 1;
-    var qVals = quoteSheet.getRange(2, 1, qNumRows, 6).getValues();
-    var qColC = [];
+    var qRange = quoteSheet.getRange(2, 1, qNumRows, 6);
+    var qVals = qRange.getValues();
+    var qFormulas = qRange.getFormulas();
+    var qColD = [];
     var qColF = [];
-    var qChanged = false;
+    var qChangedD = false;
+    var qChangedF = false;
     for (var r = 0; r < qVals.length; r++) {
       var sym = normSym(qVals[r][0]);
       var clean = sym.replace(/\.TW$/i, '').replace(/\.TWO$/i, '');
       var newPrice = priceLookup[sym] || priceLookup[clean];
+      var dFormula = String(qFormulas[r][3] || '').trim();
+      var fFormula = String(qFormulas[r][5] || '').trim();
+
+      var nextD = dFormula ? dFormula : qVals[r][3];
+      var nextF = fFormula ? fFormula : qVals[r][5];
+
       if (newPrice) {
-        qColC.push([newPrice]);
-        qColF.push([now]);
-        qChanged = true;
-      } else {
-        qColC.push([qVals[r][2]]);
-        qColF.push([qVals[r][5]]);
+        if (!dFormula) {
+          nextD = newPrice;
+          qChangedD = true;
+        }
+        if (!fFormula) {
+          nextF = now;
+          qChangedF = true;
+        }
       }
+      qColD.push([nextD]);
+      qColF.push([nextF]);
     }
-    if (qChanged) {
-      quoteSheet.getRange(2, 3, qNumRows, 1).setValues(qColC); // C: 自動價
-      quoteSheet.getRange(2, 6, qNumRows, 1).setValues(qColF); // F: 更新時間
-    }
+    if (qChangedD) quoteSheet.getRange(2, 4, qNumRows, 1).setValues(qColD); // D: 手動價
+    if (qChangedF) quoteSheet.getRange(2, 6, qNumRows, 1).setValues(qColF); // F: 更新時間
   }
 
-  // 2. Batch-update 『總攬』 (G:現價, J..N:市值/未實現/報酬率) in 2 range writes
+  // 2. Batch-update 『總攬』 (G:現價, J..N:市值/未實現/報酬率) with 100% formula protection
   var ovSheet = stockSS.getSheetByName('總攬');
   if (ovSheet && ovSheet.getLastRow() >= 2) {
     var oNumRows = ovSheet.getLastRow() - 1;
-    var oVals = ovSheet.getRange(2, 1, oNumRows, 14).getValues();
+    var oRange = ovSheet.getRange(2, 1, oNumRows, 14);
+    var oVals = oRange.getValues();
+    var oFormulas = oRange.getFormulas();
     var oColG = [];
     var oColJN = [];
-    var oChanged = false;
+    var oChangedG = false;
+    var oChangedJN = false;
     for (var rowIdx = 0; rowIdx < oVals.length; rowIdx++) {
       var oSym = normSym(oVals[rowIdx][1]); // B: 代號
       var oClean = oSym ? oSym.replace(/\.TW$/i, '').replace(/\.TWO$/i, '') : '';
       var pVal = oSym ? (priceLookup[oSym] || priceLookup[oClean]) : 0;
+      var fG = String(oFormulas[rowIdx][6] || '').trim();
+      var fJ = String(oFormulas[rowIdx][9] || '').trim();
+      var fK = String(oFormulas[rowIdx][10] || '').trim();
+      var fL = String(oFormulas[rowIdx][11] || '').trim();
+      var fM = String(oFormulas[rowIdx][12] || '').trim();
+      var fN = String(oFormulas[rowIdx][13] || '').trim();
+
+      var keepG = fG ? fG : oVals[rowIdx][6];
+      var keepJN = [
+        fJ ? fJ : oVals[rowIdx][9],
+        fK ? fK : oVals[rowIdx][10],
+        fL ? fL : oVals[rowIdx][11],
+        fM ? fM : oVals[rowIdx][12],
+        fN ? fN : oVals[rowIdx][13]
+      ];
+
       if (!pVal) {
-        oColG.push([oVals[rowIdx][6]]);
-        oColJN.push([oVals[rowIdx][9], oVals[rowIdx][10], oVals[rowIdx][11], oVals[rowIdx][12], oVals[rowIdx][13]]);
+        oColG.push([keepG]);
+        oColJN.push(keepJN);
         continue;
       }
 
@@ -528,14 +738,22 @@ function updateStockPrices_(stockSS, payload) {
       var unrealUsd = Number((mktUsd - costUsd).toFixed(2));
       var roi = costTwd > 0 ? unrealTwd / costTwd : 0;
 
-      oColG.push([pVal]);
-      oColJN.push([mktUsd, mktTwd, unrealUsd, unrealTwd, roi]);
-      oChanged = true;
+      var nextG = fG ? fG : pVal;
+      if (!fG) oChangedG = true;
+      var nextJN = [
+        fJ ? fJ : mktUsd,
+        fK ? fK : mktTwd,
+        fL ? fL : unrealUsd,
+        fM ? fM : unrealTwd,
+        fN ? fN : roi
+      ];
+      if (!fJ || !fK || !fL || !fM || !fN) oChangedJN = true;
+
+      oColG.push([nextG]);
+      oColJN.push(nextJN);
     }
-    if (oChanged) {
-      ovSheet.getRange(2, 7, oNumRows, 1).setValues(oColG);   // G: 現價(原幣)
-      ovSheet.getRange(2, 10, oNumRows, 5).setValues(oColJN); // J..N
-    }
+    if (oChangedG) ovSheet.getRange(2, 7, oNumRows, 1).setValues(oColG);   // G: 現價(原幣)
+    if (oChangedJN) ovSheet.getRange(2, 10, oNumRows, 5).setValues(oColJN); // J..N
   }
 }
 

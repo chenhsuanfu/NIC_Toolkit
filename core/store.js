@@ -527,7 +527,8 @@ class LocalFirstStore {
       const pairCode = params.get('pair');
       if (pairCode) {
         const decoded = JSON.parse(atob(decodeURIComponent(pairCode)));
-        if (decoded.radar && typeof decoded.radar === 'object') {
+        const isSameAppliedPair = this.config?.lastAppliedPair === pairCode;
+        if (decoded.radar && typeof decoded.radar === 'object' && !isSameAppliedPair) {
           try {
             const curRaw = localStorage.getItem('nic_twse_radar_v1');
             const cur = curRaw ? JSON.parse(curRaw) : {};
@@ -537,7 +538,11 @@ class LocalFirstStore {
               localStorage.setItem('twse_radar_finmind_token', next.finmindToken);
             }
             if (decoded.radar.p && typeof decoded.radar.p === 'object') {
-              next.params = { ...(cur.params || {}), ...decoded.radar.p };
+              const curParamsRaw = localStorage.getItem('nic_twse_radar_params_v1');
+              const curParams = curParamsRaw ? JSON.parse(curParamsRaw) : (cur.params || {});
+              const mergedParams = { ...curParams, ...decoded.radar.p };
+              next.params = mergedParams;
+              localStorage.setItem('nic_twse_radar_params_v1', JSON.stringify(mergedParams));
             }
             localStorage.setItem('nic_twse_radar_v1', JSON.stringify(next));
           } catch (_) {}
@@ -545,7 +550,6 @@ class LocalFirstStore {
         if (decoded.gasUrl || decoded.apiToken || decoded.radar) {
           if (decoded.gasUrl || decoded.apiToken) {
             const hasLocalManualConfig = Boolean(this.config?.gasUrl && this.config?.apiToken && this.config?.updatedAt);
-            const isSameAppliedPair = this.config?.lastAppliedPair === pairCode;
             if (!hasLocalManualConfig || !isSameAppliedPair) {
               this.saveConfig({
                 gasUrl: decoded.gasUrl || '',
@@ -554,6 +558,8 @@ class LocalFirstStore {
                 lastAppliedPair: pairCode
               });
             }
+          } else if (!isSameAppliedPair) {
+            this.saveConfig({ lastAppliedPair: pairCode });
           }
           // Only strip URL in standalone mode so iOS Safari "Add to Home Screen" keeps ?pair=...
           const isStandalone = window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;

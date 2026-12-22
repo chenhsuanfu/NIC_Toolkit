@@ -710,8 +710,8 @@
         const isEditingInView = Boolean(
           view && active && view.contains(active) && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName)
         );
-        const hasOpenTradeForm = Boolean(
-          view && view.querySelector('#form-add-trade, #form-lot-exit, #form-lot-edit')
+        const hasOpenForm = Boolean(
+          view && view.querySelector('form, #form-add-expense, #form-add-log, #form-add-salary, #form-add-trade, #form-lot-exit, #form-lot-edit')
         );
         const shouldRefreshView =
           reason === 'cloud-pull' ||
@@ -721,9 +721,9 @@
           currentToolId === 'settings';
 
         if (!shouldRefreshView) return;
-        // Skip background auto-rerender while user is typing or has an open trade/edit form
-        // so mobile keyboard "Done/Checkmark" (blur) never wipes unsaved form input.
-        if ((isEditingInView || hasOpenTradeForm) && reason === 'cloud-pull') {
+        // Skip background auto-rerender while user is typing or has any open form
+        // so switching apps/windows or dismissing mobile keyboard never wipes unsaved form input.
+        if ((isEditingInView || hasOpenForm) && reason === 'cloud-pull') {
           return;
         }
         if (isEditingInView) {

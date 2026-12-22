@@ -34,6 +34,11 @@ export class StockTrackerUI {
     this.rebalanceCalcMode = 'TOP_DOWN';
     this.rebalanceQuery = '';
 
+    // Unified Trade Records filter state
+    this.tradeFilterSide = 'ALL'; // 'ALL' | 'BUY' | 'SELL'
+    this.tradeFilterYear = 'ALL';
+    this.tradeQuery = '';
+
     // Lot-level drilldown state
     this.selectedSymbol = null;
     this.selectedLotId = null;
@@ -47,7 +52,8 @@ export class StockTrackerUI {
       lots: { col: 'date', dir: 'desc' },
       rebalance: { col: 'targetPct', dir: 'desc' },
       watchlist: { col: 'gap', dir: 'asc' },
-      history: { col: 'date', dir: 'desc' }
+      history: { col: 'date', dir: 'desc' },
+      trades: { col: 'date', dir: 'desc' }
     };
   }
 
@@ -56,6 +62,7 @@ export class StockTrackerUI {
     if (this.activeTab === 'holdings' && this.selectedSymbol) label = `${this.selectedSymbol} 庫存`;
     else if (this.activeTab === 'rebalance') label = '權重再平衡';
     else if (this.activeTab === 'watchlist') label = '觀察清單';
+    else if (this.activeTab === 'trades') label = '交易紀錄';
     else if (this.activeTab === 'history') label = '進場紀錄';
     return {
       label,
@@ -67,7 +74,10 @@ export class StockTrackerUI {
         selectedSymbol: this.selectedSymbol,
         rebalancePool: this.rebalancePool,
         rebalanceCalcMode: this.rebalanceCalcMode,
-        rebalanceQuery: this.rebalanceQuery
+        rebalanceQuery: this.rebalanceQuery,
+        tradeFilterSide: this.tradeFilterSide,
+        tradeFilterYear: this.tradeFilterYear,
+        tradeQuery: this.tradeQuery
       }
     };
   }
@@ -82,6 +92,9 @@ export class StockTrackerUI {
     if (snap.rebalancePool) this.rebalancePool = snap.rebalancePool;
     if (snap.rebalanceCalcMode) this.rebalanceCalcMode = snap.rebalanceCalcMode;
     if (snap.rebalanceQuery !== undefined) this.rebalanceQuery = snap.rebalanceQuery;
+    if (snap.tradeFilterSide !== undefined) this.tradeFilterSide = snap.tradeFilterSide;
+    if (snap.tradeFilterYear !== undefined) this.tradeFilterYear = snap.tradeFilterYear;
+    if (snap.tradeQuery !== undefined) this.tradeQuery = snap.tradeQuery;
     this.selectedLotId = null;
     this.editingLotId = null;
     this.showBuyForSelected = false;
@@ -272,6 +285,7 @@ export class StockTrackerUI {
       <div class="action-toolbar">
         <div class="tabs-bar" style="margin-bottom:0; border-bottom:none;">
           <button class="tab-btn ${this.activeTab === 'holdings' ? 'active' : ''}" data-tab="holdings">持倉總覽 (${holdings.length})</button>
+          <button class="tab-btn ${this.activeTab === 'trades' ? 'active' : ''}" data-tab="trades">交易紀錄</button>
           <button class="tab-btn ${this.activeTab === 'rebalance' ? 'active' : ''}" data-tab="rebalance">權重配置與再平衡</button>
           <button class="tab-btn ${this.activeTab === 'watchlist' ? 'active' : ''}" data-tab="watchlist">觀察清單與目標價</button>
           <button class="tab-btn ${this.activeTab === 'history' ? 'active' : ''}" data-tab="history">風控與進場紀錄</button>
@@ -292,6 +306,7 @@ export class StockTrackerUI {
       <!-- Active Tab View -->
       <div id="stock-tab-body">
         ${this.activeTab === 'holdings' ? this._renderHoldingsTab(holdings, options, state) : ''}
+        ${this.activeTab === 'trades' ? this._renderTradesTab(state) : ''}
         ${this.activeTab === 'rebalance' ? this._renderRebalanceTab(state) : ''}
         ${this.activeTab === 'watchlist' ? this._renderWatchlistTab(state) : ''}
         ${this.activeTab === 'history' ? this._renderHistoryTab(state, summary) : ''}
@@ -1025,6 +1040,122 @@ export class StockTrackerUI {
     `;
   }
 
+  _renderTradesTab(state) {
+    const sortCfg = this.sortState.trades || { col: 'date', dir: 'desc' };
+    const data = StockCore.getUnifiedTradeRecords(state, {
+      side: this.tradeFilterSide,
+      year: this.tradeFilterYear,
+      query: this.tradeQuery,
+      col: sortCfg.col,
+      dir: sortCfg.dir
+    });
+
+    return `
+      <div id="trades-summary-container">
+        ${this._renderTradesSummaryHtml(data.summary)}
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="flex-wrap:wrap; gap:10px;">
+          <div class="card-title">股票交易紀錄（買進 + 賣出時間軸）</div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+            <div class="btn-group">
+              <button class="btn btn-sm ${this.tradeFilterSide === 'ALL' ? 'btn-primary' : 'btn-ghost'}" data-trade-side="ALL">全部</button>
+              <button class="btn btn-sm ${this.tradeFilterSide === 'BUY' ? 'btn-primary' : 'btn-ghost'}" data-trade-side="BUY">買進</button>
+              <button class="btn btn-sm ${this.tradeFilterSide === 'SELL' ? 'btn-primary' : 'btn-ghost'}" data-trade-side="SELL">賣出</button>
+            </div>
+            <select class="form-control" id="select-trade-year" style="width:auto; min-width:108px; padding:6px 10px;">
+              <option value="ALL" ${this.tradeFilterYear === 'ALL' ? 'selected' : ''}>全部年度</option>
+              ${data.years.map((y) => `<option value="${y}" ${this.tradeFilterYear === y ? 'selected' : ''}>${y} 年</option>`).join('')}
+            </select>
+            <input type="search" class="form-control" id="input-trade-search" placeholder="搜尋代號 / 備註..." value="${escapeHtml(this.tradeQuery)}" style="width:170px; padding:6px 10px;" />
+          </div>
+        </div>
+        <div id="trades-table-container">
+          ${this._renderTradesTableHtml(data.records)}
+        </div>
+      </div>
+    `;
+  }
+
+  _renderTradesSummaryHtml(s) {
+    const pnlCls = s.realizedTwd >= 0 ? 'text-emerald' : 'text-rose';
+    return `
+      <div class="grid-kpi" style="margin-bottom:14px;">
+        <div class="card">
+          <div class="kpi-label"><span>篩選筆數</span></div>
+          <div class="kpi-value font-mono">${s.totalCount} 筆</div>
+          <div class="kpi-sub">買進 ${s.buyCount} 筆 ｜ 賣出 ${s.sellCount} 筆</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>買進總額 (TWD)</span></div>
+          <div class="kpi-value font-mono mask-amount">$${fmtInt(s.buyTotalTwd)}</div>
+          <div class="kpi-sub">含台美股依當前匯率換算</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>賣出總額 (TWD)</span></div>
+          <div class="kpi-value font-mono mask-amount">$${fmtInt(s.sellTotalTwd)}</div>
+          <div class="kpi-sub">共 ${s.sellCount} 筆出場紀錄</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>已實現損益 (TWD)</span></div>
+          <div class="kpi-value font-mono mask-amount ${pnlCls}">${s.realizedTwd >= 0 ? '+' : ''}$${fmtInt(s.realizedTwd)}</div>
+          <div class="kpi-sub">依出場批次進出場價差計算</div>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderTradesTableHtml(records) {
+    if (!records.length) {
+      return `<div class="text-muted" style="padding:28px; text-align:center;">目前沒有符合條件的股票交易紀錄</div>`;
+    }
+    return `
+      <div class="table-wrap" style="max-height:540px; overflow-y:auto;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              ${this._sortTh('trades', 'date', '日期', 'desc')}
+              ${this._sortTh('trades', 'side', '方向', 'asc')}
+              ${this._sortTh('trades', 'symbol', '代號', 'asc')}
+              <th>類型</th>
+              <th>券商</th>
+              ${this._sortTh('trades', 'price', '成交價', 'desc', 'right')}
+              ${this._sortTh('trades', 'shares', '股數', 'desc', 'right')}
+              ${this._sortTh('trades', 'amount', '成交金額 (TWD)', 'desc', 'right')}
+              ${this._sortTh('trades', 'realized', '已實現損益 (TWD)', 'desc', 'right')}
+              <th>備註</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${records.map((r) => {
+              const sideBadge = r.side === 'BUY'
+                ? '<span class="pill" style="background:rgba(59,130,246,0.16); color:var(--accent-blue); border-color:rgba(59,130,246,0.35);">買進</span>'
+                : '<span class="pill" style="background:rgba(245,158,11,0.16); color:var(--accent-amber); border-color:rgba(245,158,11,0.35);">賣出</span>';
+              const pnlHtml = r.side === 'SELL' && r.realizedTwd !== null
+                ? `<span class="${r.realizedTwd >= 0 ? 'text-emerald' : 'text-rose'}" style="font-weight:700;">${r.realizedTwd >= 0 ? '+' : ''}$${fmtInt(r.realizedTwd)}${r.roi !== null ? ` <small>(${fmtPct(r.roi)})</small>` : ''}</span>`
+                : '<span class="text-muted">-</span>';
+              return `
+                <tr>
+                  <td class="font-mono ${r.hasDate ? '' : 'text-muted'}">${escapeHtml(r.date)}</td>
+                  <td>${sideBadge}</td>
+                  <td class="font-mono" style="font-weight:700;">${escapeHtml(r.symbol)}</td>
+                  <td><span class="pill">${escapeHtml(r.type)}</span></td>
+                  <td class="font-mono">${escapeHtml(r.broker)}</td>
+                  <td class="font-mono" style="text-align:right;">${fmtDec(r.price)}</td>
+                  <td class="font-mono" style="text-align:right;">${fmtDec(r.shares, 0)}</td>
+                  <td class="font-mono mask-amount" style="text-align:right; font-weight:700;">$${fmtInt(r.amountTwd)}</td>
+                  <td class="font-mono mask-amount" style="text-align:right;">${pnlHtml}</td>
+                  <td class="text-muted">${escapeHtml(r.note)}</td>
+                </tr>
+              `;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
   _renderHistoryTab(state, summary) {
     const sortCfg = this.sortState.history || { col: 'date', dir: 'desc' };
     const trades = StockCore.getSortedTrades(state, { col: sortCfg.col, dir: sortCfg.dir, limit: 100 });
@@ -1159,6 +1290,50 @@ export class StockTrackerUI {
         this.render(container, store.getState(), store, showToast);
       });
     });
+
+    // Trade Records tab filter controls
+    container.querySelectorAll('[data-trade-side]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.tradeFilterSide = btn.getAttribute('data-trade-side') || 'ALL';
+        this.render(container, store.getState(), store, showToast);
+      });
+    });
+    const tradeYearSel = container.querySelector('#select-trade-year');
+    if (tradeYearSel) {
+      tradeYearSel.addEventListener('change', (e) => {
+        this.tradeFilterYear = e.target.value || 'ALL';
+        this.render(container, store.getState(), store, showToast);
+      });
+    }
+    const tradeSearch = container.querySelector('#input-trade-search');
+    if (tradeSearch) {
+      tradeSearch.addEventListener('input', (e) => {
+        this.tradeQuery = e.target.value || '';
+        const sortCfg = this.sortState.trades || { col: 'date', dir: 'desc' };
+        const data = StockCore.getUnifiedTradeRecords(store.getState(), {
+          side: this.tradeFilterSide,
+          year: this.tradeFilterYear,
+          query: this.tradeQuery,
+          col: sortCfg.col,
+          dir: sortCfg.dir
+        });
+        const sumEl = container.querySelector('#trades-summary-container');
+        const tblEl = container.querySelector('#trades-table-container');
+        if (sumEl) sumEl.innerHTML = this._renderTradesSummaryHtml(data.summary);
+        if (tblEl) {
+          tblEl.innerHTML = this._renderTradesTableHtml(data.records);
+          tblEl.querySelectorAll('th[data-st-sort-table]').forEach((th) => {
+            th.addEventListener('click', () => {
+              const tbl = th.getAttribute('data-st-sort-table');
+              const col = th.getAttribute('data-st-sort-col');
+              const def = th.getAttribute('data-st-sort-def') || 'desc';
+              this._toggleSort(tbl, col, def);
+              this.render(container, store.getState(), store, showToast);
+            });
+          });
+        }
+      });
+    }
 
     // Universal column sorting
     container.querySelectorAll('th[data-st-sort-table]').forEach((th) => {

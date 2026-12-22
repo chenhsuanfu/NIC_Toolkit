@@ -553,13 +553,15 @@ export const AssetCore = {
    * 7. Get Personal Salary & Bonus Data (N_薪資)
    */
   getSalaryData(state, options = {}) {
-    const rawRecords = (state?.asset?.salaryRecords && state.asset.salaryRecords.length > 0)
+    const hasCloudRecords = Array.isArray(state?.asset?.salaryRecords) && state.asset.salaryRecords.length > 0;
+    const rawRecords = hasCloudRecords
       ? state.asset.salaryRecords
       : (ASSET_EXTRA_DATA.salaryRecords || []);
 
-    const rawAnnual = (state?.asset?.salaryAnnual && state.asset.salaryAnnual.length > 0)
+    const hasCloudAnnual = Array.isArray(state?.asset?.salaryAnnual) && state.asset.salaryAnnual.length > 0;
+    const rawAnnual = hasCloudAnnual
       ? state.asset.salaryAnnual
-      : (ASSET_EXTRA_DATA.salaryAnnual || []);
+      : (hasCloudRecords ? [] : (ASSET_EXTRA_DATA.salaryAnnual || []));
 
     const yearBreakdownMap = {};
     for (const r of rawRecords) {
@@ -580,7 +582,17 @@ export const AssetCore = {
       yearBreakdownMap[yr].count += 1;
     }
 
-    const annualList = rawAnnual.map((a) => {
+    const effectiveAnnual = rawAnnual.length > 0
+      ? rawAnnual
+      : Object.values(yearBreakdownMap).map((b) => ({
+          year: b.year,
+          annualSalary: b.total,
+          monthlyAvg: Math.round(b.total / 12),
+          estimatedAnnual: 0,
+          estimatedMonthly: 0
+        }));
+
+    const annualList = effectiveAnnual.map((a) => {
       const yr = Number(a.year);
       const computed = yearBreakdownMap[yr] || { baseTotal: 0, bonusTotal: 0, total: 0, count: 0 };
       const sheetTotal = toNum(a.annualSalary, computed.total);

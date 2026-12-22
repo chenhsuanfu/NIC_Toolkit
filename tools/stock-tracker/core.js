@@ -214,6 +214,205 @@ export const StockCore = {
   },
 
   /**
+   * Unified Stock Trade Records (BUY + SELL timeline with realized PnL, filtering & sorting).
+   */
+  getUnifiedTradeRecords(state, { side = 'ALL', year = 'ALL', query = '', col = 'date', dir = 'desc' } = {}) {
+    const rawTrades = Array.isArray(state?.stock?.recentTrades) ? state.stock.recentTrades : [];
+    const rawExits = Array.isArray(state?.stock?.recentExits) ? state.stock.recentExits : [];
+    const { usdTwd } = this.getOptions(state);
+
+    const tradeMap = new Map();
+    const allRecords = [];
+    const yearSet = new Set();
+
+    const inferIsTw = (market, sym) => {
+      const m = String(market || '').trim().toUpperCase();
+      if (m === 'TW') return true;
+      if (m === 'US') return false;
+      const clean = String(sym || '').trim().toUpperCase();
+      return /\.(TW|TWO)$/i.test(clean) || /^\d{4,6}[A-Z]?$/.test(clean);
+    };
+
+    rawTrades.forEach((t, idx) => {
+      const id = String(t?.id || '').trim();
+      if (id) tradeMap.set(id, t);
+
+      const rawDate = String(t?.['進場日'] || '').trim();
+      const rawCreated = String(t?.['建立時間'] || '').trim();
+      const ts = parseDateTs(rawDate);
+      const createdTs = parseDateTs(rawCreated);
+      const hasDate = ts !== null;
+      const displayDate = hasDate
+        ? formatNormDate(rawDate)
+        : (createdTs !== null ? formatNormDate(rawCreated) : (rawCreated || '未填日期'));
+      const yrMatch = displayDate.match(/^(\d{4})/);
+      const recYear = yrMatch ? yrMatch[1] : '';
+      if (recYear) yearSet.add(recYear);
+
+      const symbol = String(t?.['代號'] || '').trim().toUpperCase();
+      const market = String(t?.['市場'] || (inferIsTw('', symbol) ? 'TW' : 'US')).trim().toUpperCase();
+      const isTw = inferIsTw(market, symbol);
+      const price = toNum(t?.['進場價'], 0);
+      const shares = toNum(t?.['進場股數'], 0);
+      const amountNative = Math.round(price * shares * 100) / 100;
+      const amountTwd = Math.round(isTw ? amountNative : amountNative * usdTwd);
+
+      allRecords.push({
+        uid: `B_${id || idx}`,
+        side: 'BUY',
+        date: displayDate,
+        hasDate,
+        ts: hasDate ? ts : (createdTs || 0),
+        year: recYear,
+        symbol,
+        market,
+        isTw,
+        type: String(t?.['類型'] || '').trim() || '進攻型',
+        broker: String(t?.['券商'] || '').trim() || '-',
+        price,
+        shares,
+        amountNative,
+        amountTwd,
+        realizedNative: null,
+        realizedTwd: null,
+        roi: null,
+        note: String(t?.['備註'] || '').trim(),
+        _idx: idx
+      });
+    });
+
+    rawExits.forEach((ex, idx) => {
+      const tradeId = String(ex?.['交易id'] || '').trim();
+      const linked = tradeId ? tradeMap.get(tradeId) : null;
+
+      const rawDate = String(ex?.['出場日'] || '').trim();
+      const rawCreated = String(ex?.['建立時間'] || '').trim();
+      const ts = parseDateTs(rawDate);
+      const createdTs = parseDateTs(rawCreated);
+      const hasDate = ts !== null;
+      const displayDate = hasDate
+        ? formatNormDate(rawDate)
+        : (createdTs !== null ? formatNormDate(rawCreated) : (rawCreated || '未填日期'));
+      const yrMatch = displayDate.match(/^(\d{4})/);
+      const recYear = yrMatch ? yrMatch[1] : '';
+      if (recYear) yearSet.add(recYear);
+
+      const symbol = String(linked?.['代號'] || ex?.['代號'] || '').trim().toUpperCase() || '(未知)';
+      const market = String(linked?.['市場'] || ex?.['市場'] || (inferIsTw('', symbol) ? 'TW' : 'US')).trim().toUpperCase();
+      const isTw = inferIsTw(market, symbol);
+      const exitPrice = toNum(ex?.['出場價'], 0);
+      const exitShares = toNum(ex?.['出場股數'], 0);
+      const entryPrice = toNum(linked?.['進場價'], 0);
+      const amountNative = Math.round(exitPrice * exitShares * 100) / 100;
+      const amountTwd = Math.round(isTw ? amountNative : amountNative * usdTwd);
+
+      let realizedNative = null;
+      let realizedTwd = null;
+      let roi = null;
+      if (entryPrice > 0 && exitShares > 0) {
+        const costNative = entryPrice * exitShares;
+        realizedNative = Math.round((amountNative - costNative) * 100) / 100;
+        realizedTwd = Math.round(isTw ? realizedNative : realizedNative * usdTwd);
+        roi = costNative > 0 ? (amountNative - costNative) / costNative : null;
+      }
+
+      allRecords.push({
+        uid: `S_${String(ex?.id || idx)}`,
+        side: 'SELL',
+        date: displayDate,
+        hasDate,
+        ts: hasDate ? ts : (createdTs || 0),
+        year: recYear,
+        symbol,
+        market,
+        isTw,
+        type: String(linked?.['類型'] || '').trim() || '-',
+        broker: String(linked?.['券商'] || '').trim() || '-',
+        price: exitPrice,
+        shares: exitShares,
+        amountNative,
+        amountTwd,
+        realizedNative,
+        realizedTwd,
+        roi,
+        note: String(ex?.['備註'] || '').trim(),
+        _idx: rawTrades.length + idx
+      });
+    });
+
+    const normSide = String(side || 'ALL').toUpperCase();
+    const normYear = String(year || 'ALL');
+    const q = String(query || '').trim().toUpperCase();
+
+    const filtered = allRecords.filter((r) => {
+      if (normSide !== 'ALL' && r.side !== normSide) return false;
+      if (normYear !== 'ALL' && r.year !== normYear) return false;
+      if (q) {
+        const hay = `${r.symbol} ${r.note} ${r.broker} ${r.type}`.toUpperCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const mul = dir === 'asc' ? 1 : -1;
+    filtered.sort((a, b) => {
+      if (col === 'symbol') {
+        const d = a.symbol.localeCompare(b.symbol) * mul;
+        if (d !== 0) return d;
+      } else if (col === 'side') {
+        const d = a.side.localeCompare(b.side) * mul;
+        if (d !== 0) return d;
+      } else if (col === 'price') {
+        const d = (a.price - b.price) * mul;
+        if (d !== 0) return d;
+      } else if (col === 'shares') {
+        const d = (a.shares - b.shares) * mul;
+        if (d !== 0) return d;
+      } else if (col === 'amount') {
+        const d = (a.amountTwd - b.amountTwd) * mul;
+        if (d !== 0) return d;
+      } else if (col === 'realized') {
+        const va = a.realizedTwd === null ? -Infinity : a.realizedTwd;
+        const vb = b.realizedTwd === null ? -Infinity : b.realizedTwd;
+        if (va !== vb) return (va - vb) * mul;
+      }
+      if (a.hasDate && !b.hasDate) return -1;
+      if (!a.hasDate && b.hasDate) return 1;
+      if (a.ts !== b.ts) return (a.ts - b.ts) * mul;
+      return (a._idx - b._idx) * mul;
+    });
+
+    let buyCount = 0;
+    let sellCount = 0;
+    let buyTotalTwd = 0;
+    let sellTotalTwd = 0;
+    let realizedTwd = 0;
+    for (const r of filtered) {
+      if (r.side === 'BUY') {
+        buyCount += 1;
+        buyTotalTwd += r.amountTwd;
+      } else {
+        sellCount += 1;
+        sellTotalTwd += r.amountTwd;
+        if (r.realizedTwd !== null) realizedTwd += r.realizedTwd;
+      }
+    }
+
+    return {
+      records: filtered,
+      years: Array.from(yearSet).sort((a, b) => b.localeCompare(a)),
+      summary: {
+        totalCount: filtered.length,
+        buyCount,
+        sellCount,
+        buyTotalTwd,
+        sellTotalTwd,
+        realizedTwd
+      }
+    };
+  },
+
+  /**
    * Get all inventory lots (open & closed) for a specific stock ticker
    * Supports sorting by 'date' (進場日) or 'amount' (該批投入成本金額 = 進場價 × 剩餘股數), plus 'price', 'shares', 'pnl', 'roi'
    */
