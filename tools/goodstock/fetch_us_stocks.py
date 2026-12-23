@@ -281,6 +281,335 @@ def _parse_next_earnings_date(info: Dict[str, Any], today: dt.date) -> Optional[
     return None
 
 
+def _df_row_val(df: Any, names: Tuple[str, ...], col: Any) -> Optional[float]:
+    if df is None or getattr(df, "empty", True):
+        return None
+    for name in names:
+        if name in df.index:
+            try:
+                v = _to_float(df.at[name, col])
+                if v is not None:
+                    return v
+            except Exception:
+                continue
+    return None
+
+
+def _score_profitability(op_margin_pct: Optional[float]) -> Optional[float]:
+    if op_margin_pct is None:
+        return None
+    if op_margin_pct < 0:
+        return 0.5
+    if op_margin_pct < 5:
+        return 1.5
+    if op_margin_pct < 12:
+        return 2.5
+    if op_margin_pct < 20:
+        return 3.5
+    if op_margin_pct < 30:
+        return 4.5
+    return 5.0
+
+
+def _score_growth(rev_yoy_pct: Optional[float]) -> Optional[float]:
+    if rev_yoy_pct is None:
+        return None
+    if rev_yoy_pct < 0:
+        return 0.5
+    if rev_yoy_pct < 3:
+        return 1.5
+    if rev_yoy_pct < 8:
+        return 2.5
+    if rev_yoy_pct < 15:
+        return 3.5
+    if rev_yoy_pct < 25:
+        return 4.5
+    return 5.0
+
+
+def _score_dividend(yield_pct: Optional[float], div_paid_pos: bool, div_growing: bool, payout_over_100: bool) -> Optional[float]:
+    if yield_pct is None and not div_paid_pos:
+        return 0.0
+    y = yield_pct if yield_pct is not None else 0.0
+    if y <= 0 and not div_paid_pos:
+        return 0.0
+    score = 0.0
+    for th in (0.5, 1.0, 2.0, 3.0, 4.0):
+        if y >= th:
+            score += 1.0
+    if div_growing and y >= 0.5:
+        score = min(5.0, score + 1.0)
+    if payout_over_100:
+        score = min(2.0, score)
+    return round(score, 1)
+
+
+def _compute_annual_fin_health(tk: Any, info: Dict[str, Any], sector: str) -> Optional[Dict[str, Any]]:
+    """
+    Compute 4-year annual 5-dimension financial health scores (0..5, None for missing - never 0),
+    health color (GREEN / YELLOW / RED / GRAY), YoY deltas, and revenue vs share count comparison.
+    """
+    try:
+        inc = tk.financials
+        bs = tk.balance_sheet
+        cf = tk.cashflow
+    except Exception:
+        return None
+
+    if inc is None or getattr(inc, "empty", True):
+        return None
+
+    # Sort fiscal year columns descending (newest first), keep up to 5 years
+    cols = sorted(list(inc.columns), reverse=True)[:5]
+    if not cols:
+        return None
+
+    is_financial = bool(re.search(r"financial", sector or "", re.I))
+    div_yield_raw = _to_float(info.get("dividendYield"))
+    # yfinance dividendYield may be percentage (e.g. 1.5) or decimal (0.015)
+    div_yield_pct = (div_yield_raw * 100.0) if (div_yield_raw is not None and div_yield_raw < 0.25) else div_yield_raw
+
+    # Helper to match balance sheet / cashflow column by same year
+    def _match_col(df: Any, target_col: Any) -> Any:
+        if df is None or getattr(df, "empty", True):
+            return None
+        if target_col in df.columns:
+            return target_col
+        t_year = getattr(target_col, "year", None) or str(target_col)[:4]
+        for c in df.columns:
+            c_year = getattr(c, "year", None) or str(c)[:4]
+            if str(c_year) == str(t_year):
+                return c
+        return None
+
+    raw_years: List[Dict[str, Any]] = []
+    for col in cols:
+        fy = str(getattr(col, "year", None) or str(col)[:4])
+        bs_col = _match_col(bs, col)
+        cf_col = _match_col(cf, col)
+
+        rev = _df_row_val(inc, ("Total Revenue", "Operating Revenue"), col)
+        op_inc = _df_row_val(inc, ("Operating Income", "EBIT", "Operating Income Loss"), col)
+        int_exp = _df_row_val(inc, ("Interest Expense", "Interest Expense Non Operating"), col)
+        net_inc = _df_row_val(inc, ("Net Income", "Net Income Common Stockholders"), col)
+        shares = _df_row_val(inc, ("Diluted Average Shares", "Basic Average Shares"), col)
+
+        total_debt = _df_row_val(bs, ("Total Debt", "Long Term Debt And Capital Lease Obligation", "Long Term Debt"), bs_col) if bs_col is not None else None
+        cash = _df_row_val(bs, ("Cash And Cash Equivalents", "Cash Cash Equivalents And Short Term Investments"), bs_col) if bs_col is not None else None
+        cur_assets = _df_row_val(bs, ("Current Assets", "Total Current Assets"), bs_col) if bs_col is not None else None
+        cur_liab = _df_row_val(bs, ("Current Liabilities", "Total Current Liabilities"), bs_col) if bs_col is not None else None
+        equity = _df_row_val(bs, ("Stockholders Equity", "Total Equity Gross Minority Interest", "Common Stock Equity"), bs_col) if bs_col is not None else None
+        inv_cap = _df_row_val(bs, ("Invested Capital",), bs_col) if bs_col is not None else None
+
+        fcf = _df_row_val(cf, ("Free Cash Flow",), cf_col) if cf_col is not None else None
+        if fcf is None and cf_col is not None:
+            ocf = _df_row_val(cf, ("Operating Cash Flow", "Total Cash From Operating Activities"), cf_col)
+            capex = _df_row_val(cf, ("Capital Expenditure", "Capital Expenditures"), cf_col)
+            if ocf is not None and capex is not None:
+                fcf = ocf - abs(capex)
+        div_paid = _df_row_val(cf, ("Cash Dividends Paid", "Common Stock Dividend Paid"), cf_col) if cf_col is not None else None
+        div_abs = abs(div_paid) if div_paid is not None else 0.0
+
+        op_margin_pct = (op_inc / rev * 100.0) if (op_inc is not None and rev and rev > 0) else None
+        fcf_margin_pct = (fcf / rev * 100.0) if (fcf is not None and rev and rev > 0) else None
+        d2e = (total_debt / equity) if (total_debt is not None and equity and equity > 0) else None
+        net_debt = (total_debt - (cash or 0.0)) if total_debt is not None else None
+        net_d2e = (net_debt / equity) if (net_debt is not None and equity and equity > 0) else None
+        cur_ratio = (cur_assets / cur_liab) if (cur_assets is not None and cur_liab and cur_liab > 0) else None
+
+        int_cov = None
+        if op_inc is not None:
+            if int_exp is None or abs(int_exp) < 1.0:
+                int_cov = 99.0 if op_inc > 0 else 0.0
+            else:
+                int_cov = op_inc / abs(int_exp)
+
+        # ROIC = NOPAT / Invested Capital (approx 21% tax)
+        roic_pct = None
+        if op_inc is not None:
+            denom = inv_cap if (inv_cap and inv_cap > 0) else ((equity or 0.0) + (total_debt or 0.0) - (cash or 0.0))
+            if denom and denom > 0:
+                roic_pct = (op_inc * 0.79 / denom) * 100.0
+
+        raw_years.append({
+            "fy": fy,
+            "rev": rev,
+            "opInc": op_inc,
+            "netInc": net_inc,
+            "shares": shares,
+            "fcf": fcf,
+            "divAbs": div_abs,
+            "opMarginPct": op_margin_pct,
+            "fcfMarginPct": fcf_margin_pct,
+            "d2e": d2e,
+            "netD2e": net_d2e,
+            "curRatio": cur_ratio,
+            "intCov": int_cov,
+            "roicPct": roic_pct,
+        })
+
+    # Compute YoY metrics & 5-dim scores for each year (newest first, up to 4 years)
+    yearly_history: List[Dict[str, Any]] = []
+    for i in range(min(4, len(raw_years))):
+        cur = raw_years[i]
+        prev = raw_years[i + 1] if (i + 1) < len(raw_years) else None
+
+        rev_yoy = ((cur["rev"] / prev["rev"]) - 1.0) * 100.0 if (prev and cur["rev"] and prev["rev"] and prev["rev"] > 0) else None
+        shares_yoy = ((cur["shares"] / prev["shares"]) - 1.0) * 100.0 if (prev and cur["shares"] and prev["shares"] and prev["shares"] > 0) else None
+
+        # 1. Profitability
+        s_prof = _score_profitability(cur["opMarginPct"])
+        # 2. Growth (strictly total revenue YoY)
+        s_grow = _score_growth(rev_yoy)
+        # 3. Dividend
+        div_growing = bool(prev and cur["divAbs"] > 0 and prev["divAbs"] > 0 and cur["divAbs"] >= prev["divAbs"] * 0.99)
+        payout_over_100 = bool(cur["divAbs"] > 0 and (cur["netInc"] is None or cur["netInc"] <= 0 or cur["divAbs"] > cur["netInc"]))
+        s_div = _score_dividend(div_yield_pct if i == 0 else (div_yield_pct if cur["divAbs"] > 0 else 0.0), cur["divAbs"] > 0, div_growing, payout_over_100)
+
+        # 4. Financial Stability -> Health Color (RED / GREEN / YELLOW / GRAY)
+        red_flags = []
+        if not is_financial and cur["netD2e"] is not None and cur["netD2e"] > 2.5:
+            red_flags.append("淨負債過重")
+        elif not is_financial and cur["d2e"] is not None and cur["d2e"] > 3.5:
+            red_flags.append("負債比過高")
+        if cur["intCov"] is not None and cur["intCov"] < 2.0:
+            red_flags.append("付息吃力")
+        if cur["fcf"] is not None and cur["fcf"] < 0 and prev and prev["fcf"] is not None and prev["fcf"] < 0:
+            red_flags.append("連兩年自由現金流為負")
+
+        has_stab_data = any(x is not None for x in (cur["d2e"], cur["intCov"], cur["fcf"], cur["curRatio"]))
+        if not has_stab_data:
+            health_color = "GRAY"
+            s_stab = None
+        elif red_flags:
+            health_color = "RED"
+            s_stab = 1.0
+        else:
+            ok_debt = is_financial or (cur["netD2e"] is not None and cur["netD2e"] <= 1.0) or (cur["d2e"] is not None and cur["d2e"] <= 1.2)
+            ok_int = cur["intCov"] is None or cur["intCov"] >= 5.0
+            ok_fcf = cur["fcf"] is not None and cur["fcf"] > 0 and (prev is None or prev["fcf"] is None or prev["fcf"] > 0)
+            ok_liq = is_financial or cur["curRatio"] is None or cur["curRatio"] >= 1.0
+            if ok_debt and ok_int and ok_fcf and ok_liq:
+                health_color = "GREEN"
+                s_stab = 5.0
+            else:
+                health_color = "YELLOW"
+                s_stab = 3.0
+
+        # 5. Capital Allocation (ROIC + FCF Margin + Share count change)
+        s_cap = None
+        if cur["roicPct"] is not None or cur["fcfMarginPct"] is not None:
+            cap_pts = 0.0
+            if cur["roicPct"] is not None:
+                if cur["roicPct"] >= 15:
+                    cap_pts += 2.0
+                elif cur["roicPct"] >= 10:
+                    cap_pts += 1.2
+                elif cur["roicPct"] >= 5:
+                    cap_pts += 0.6
+            if cur["fcfMarginPct"] is not None:
+                if cur["fcfMarginPct"] >= 15:
+                    cap_pts += 2.0
+                elif cur["fcfMarginPct"] >= 8:
+                    cap_pts += 1.2
+                elif cur["fcfMarginPct"] > 0:
+                    cap_pts += 0.6
+            if shares_yoy is not None:
+                if shares_yoy <= -1.0:
+                    cap_pts += 1.0
+                elif shares_yoy <= 2.0:
+                    cap_pts += 0.5
+                elif shares_yoy > 3.0:
+                    cap_pts -= 0.5
+            else:
+                cap_pts += 0.5
+            s_cap = round(max(0.0, min(5.0, cap_pts)), 1)
+
+        dims = {
+            "profitability": s_prof,
+            "growth": s_grow,
+            "dividend": s_div,
+            "stability": s_stab,
+            "capitalAlloc": s_cap,
+        }
+        valid_vals = [v for v in dims.values() if v is not None]
+        avg_score = round(sum(valid_vals) / len(valid_vals), 2) if valid_vals else None
+
+        yearly_history.append({
+            "fy": cur["fy"],
+            "avgScore": avg_score,
+            "healthColor": health_color,
+            "redFlags": red_flags,
+            "dims": dims,
+            "revYoYPct": _round_opt(rev_yoy, 1),
+            "sharesYoYPct": _round_opt(shares_yoy, 1),
+            "opMarginPct": _round_opt(cur["opMarginPct"], 1),
+            "fcfMarginPct": _round_opt(cur["fcfMarginPct"], 1),
+            "roicPct": _round_opt(cur["roicPct"], 1),
+        })
+
+    if not yearly_history:
+        return None
+
+    latest = yearly_history[0]
+    prev_yr = yearly_history[1] if len(yearly_history) > 1 else None
+    delta_yoy = (
+        round(latest["avgScore"] - prev_yr["avgScore"], 2)
+        if (prev_yr and latest["avgScore"] is not None and prev_yr["avgScore"] is not None)
+        else None
+    )
+
+    # Build plain-language change summary (highlight dimension changes + rev vs share count)
+    notes = []
+    if prev_yr:
+        dim_labels = [
+            ("profitability", "獲利"),
+            ("growth", "成長"),
+            ("dividend", "股息"),
+            ("stability", "穩健"),
+            ("capitalAlloc", "資本配置"),
+        ]
+        movers = []
+        for k, lbl in dim_labels:
+            a, b = latest["dims"].get(k), prev_yr["dims"].get(k)
+            if a is not None and b is not None and abs(a - b) >= 0.5:
+                movers.append(f"{lbl}{'+' if a > b else ''}{a - b:.1f}")
+        if movers:
+            notes.append("年度變化：" + "、".join(movers[:3]))
+        if prev_yr["healthColor"] != latest["healthColor"]:
+            notes.append(f"健康色 {prev_yr['healthColor']}→{latest['healthColor']}")
+
+    if latest["revYoYPct"] is not None:
+        share_note = ""
+        if latest["sharesYoYPct"] is not None:
+            if latest["sharesYoYPct"] <= -1.5:
+                share_note = f"（股數 {latest['sharesYoYPct']:+.1f}% 回購助攻）"
+            elif latest["sharesYoYPct"] >= 3.0:
+                share_note = f"（股數 {latest['sharesYoYPct']:+.1f}% 增資稀釋）"
+            else:
+                share_note = f"（股數 {latest['sharesYoYPct']:+.1f}% 穩定）"
+        notes.append(f"年總營收 {latest['revYoYPct']:+.1f}%{share_note}")
+
+    if latest["redFlags"]:
+        notes.append("紅線警訊：" + "、".join(latest["redFlags"]))
+
+    return {
+        "latestFy": latest["fy"],
+        "avgScore": latest["avgScore"],
+        "prevAvgScore": prev_yr["avgScore"] if prev_yr else None,
+        "deltaYoY": delta_yoy,
+        "healthColor": latest["healthColor"],
+        "prevHealthColor": prev_yr["healthColor"] if prev_yr else None,
+        "redFlags": latest["redFlags"],
+        "dims": latest["dims"],
+        "prevDims": prev_yr["dims"] if prev_yr else None,
+        "roicPct": latest["roicPct"],
+        "sharesYoYPct": latest["sharesYoYPct"],
+        "changeSummary": "；".join(notes) if notes else "近年度財報數據追蹤中",
+        "yearlyHistory": yearly_history,
+    }
+
+
 def _fetch_single_fundamentals(symbol: str, today: dt.date) -> Dict[str, Any]:
     import yfinance as yf
 
@@ -331,10 +660,13 @@ def _fetch_single_fundamentals(symbol: str, today: dt.date) -> Dict[str, Any]:
             d2e_raw = _to_float(info.get("debtToEquity"))
             d2e_ratio = (d2e_raw / 100.0) if d2e_raw is not None else None
 
+            sector_str = str(info.get("sector") or "Unknown").strip()
+            fin_health = _compute_annual_fin_health(tk, info, sector_str)
+
             return {
                 "code": symbol,
                 "name": str(info.get("shortName") or info.get("longName") or symbol).strip(),
-                "sector": str(info.get("sector") or "Unknown").strip(),
+                "sector": sector_str,
                 "industry": str(info.get("industry") or "Unknown").strip(),
                 "marketCapB": _round_opt(mcap_b, 2),
                 "revenueGrowthPct": _round_opt(rev_growth_pct, 2),
@@ -350,6 +682,7 @@ def _fetch_single_fundamentals(symbol: str, today: dt.date) -> Dict[str, Any]:
                 "pegRatio": _round_opt(peg, 2),
                 "debtToEquity": _round_opt(d2e_ratio, 2),
                 "nextEarningsDate": _parse_next_earnings_date(info, today),
+                "finHealth": fin_health,
             }
         except Exception:
             if attempt == 0:
@@ -500,7 +833,7 @@ def run_fetch(args: argparse.Namespace) -> Dict[str, Any]:
             "priceBasis": "Adjusted Close (Yahoo Finance)",
             "maBasis": "50D / 200D Simple Moving Average",
             "rsBasis": "60% 3M (63D) + 40% 6M (126D) excess return vs SPY, universe percentile 1-99",
-            "fundamentalBasis": "Latest Quarterly YoY / TTM (Yahoo Finance info)",
+            "fundamentalBasis": "4Y Annual 5-Dim Health Score (0-5, missing=null) + Latest Quarterly YoY / TTM",
         },
         "marketRegime": market_regime,
         "stocks": stocks,

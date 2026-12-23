@@ -1359,7 +1359,7 @@ test('UsGoodStockCore isolates US data, enforces guardrails (50MA + 7d earnings)
     uiEmpty.render(cEmpty, { stock: { overview: [], watchlist: [] } }, { getState: () => ({ stock: { overview: [], watchlist: [] } }) });
     assert.ok(cEmpty.innerHTML.includes('尚未載入美股獨立索引檔'));
 
-    // 2. Loaded US universe with >5 healthy focus candidates + 1 overextended + 1 earnings-soon + 1 landmine
+    // 2. Loaded US universe with 4Y 5-dim finHealth: >5 healthy compounders + 1 overextended + 1 earnings-soon + 1 RED landmine
     const makeStock = (code, overrides = {}) => ({
       code,
       name: `${code} Corp`,
@@ -1386,6 +1386,24 @@ test('UsGoodStockCore isolates US data, enforces guardrails (50MA + 7d earnings)
       debtToEquity: 0.4,
       nextEarningsDate: '2026-11-15',
       asOfDate: '2026-10-01',
+      finHealth: {
+        latestFy: '2025',
+        avgScore: 4.38,
+        prevAvgScore: 3.75,
+        deltaYoY: 0.63,
+        healthColor: 'GREEN',
+        prevHealthColor: 'YELLOW',
+        redFlags: [],
+        dims: { profitability: 4.5, growth: 4.5, dividend: null, stability: 5.0, capitalAlloc: 3.5 },
+        prevDims: { profitability: 4.0, growth: 3.5, dividend: null, stability: 3.0, capitalAlloc: 4.5 },
+        roicPct: 22.4,
+        sharesYoYPct: -2.1,
+        changeSummary: '年度變化：穩健+2.0、成長+1.0；健康色 YELLOW→GREEN；年總營收 +28.0%（股數 -2.1% 回購助攻）',
+        yearlyHistory: [
+          { fy: '2025', avgScore: 4.38, healthColor: 'GREEN', redFlags: [], dims: { profitability: 4.5, growth: 4.5, dividend: null, stability: 5.0, capitalAlloc: 3.5 }, revYoYPct: 28.0, sharesYoYPct: -2.1 },
+          { fy: '2024', avgScore: 3.75, healthColor: 'YELLOW', redFlags: [], dims: { profitability: 4.0, growth: 3.5, dividend: null, stability: 3.0, capitalAlloc: 4.5 }, revYoYPct: 14.0, sharesYoYPct: -1.0 }
+        ]
+      },
       ...overrides
     });
 
@@ -1415,12 +1433,12 @@ test('UsGoodStockCore isolates US data, enforces guardrails (50MA + 7d earnings)
         makeStock('US07'),
         makeStock('HOT1', { distMa50Pct: 26.5 }), // Overextended (>20%) -> excluded from focus
         makeStock('ERN1', { nextEarningsDate: '2026-10-05' }), // 4 days to earnings -> excluded from focus
-        makeStock('BAD1', { marketCapB: 0.8, revenueGrowthPct: -25 }) // Landmine -> fails Step 1
+        makeStock('RED1', { finHealth: { latestFy: '2025', avgScore: 2.0, prevAvgScore: 2.5, deltaYoY: -0.5, healthColor: 'RED', prevHealthColor: 'YELLOW', redFlags: ['連兩年自由現金流為負'], dims: { profitability: 1.5, growth: 2.5, dividend: 0, stability: 1.0, capitalAlloc: 1.0 }, prevDims: null, yearlyHistory: [] } })
       ]
     };
 
     UsGoodStockCore.setUniverseIndex(mockIndex);
-    const res = UsGoodStockCore.runUsSop({ style: 'sepa' });
+    const res = UsGoodStockCore.runUsSop({ style: 'compounder' });
     assert.equal(res.loaded, true);
     assert.equal(res.funnel.total, 10);
     assert.equal(res.funnel.step1Safe, 9);
@@ -1428,6 +1446,7 @@ test('UsGoodStockCore isolates US data, enforces guardrails (50MA + 7d earnings)
     assert.equal(res.focusItems.length, 7);
     assert.ok(!res.focusItems.some((s) => s.code === 'HOT1'), 'overextended stock must be excluded from focus');
     assert.ok(!res.focusItems.some((s) => s.code === 'ERN1'), 'earnings-soon stock must be excluded from focus');
+    assert.ok(!res.items.some((s) => s.code === 'RED1'), 'RED health color stock must fail Step 1');
 
     const hotEval = res.items.find((s) => s.code === 'HOT1');
     assert.equal(hotEval.sop.isOverextended, true);
@@ -1438,28 +1457,36 @@ test('UsGoodStockCore isolates US data, enforces guardrails (50MA + 7d earnings)
     assert.equal(ernEval.sop.daysToEarnings, 4);
     assert.ok(ernEval.sop.actionTag.label.includes('財報倒數 4 天'));
 
-    // Rule of 40 style works cleanly
-    const r40 = UsGoodStockCore.runUsSop({ style: 'rule40' });
-    assert.equal(r40.focusItems.length, 7);
+    // Improving (拐點) & Growth (SEPA/40法則) styles work cleanly
+    const imp = UsGoodStockCore.runUsSop({ style: 'improving' });
+    assert.equal(imp.focusItems.length, 7);
+    const grw = UsGoodStockCore.runUsSop({ style: 'growth' });
+    assert.equal(grw.focusItems.length, 7);
 
     // Agent Bridge headless action works
-    const agentOut = await agentBridge.invoke('goodstock-us', 'runUsSop', { style: 'sepa' });
+    const agentOut = await agentBridge.invoke('goodstock-us', 'runUsSop', { style: 'compounder' });
     assert.equal(agentOut.ok, true);
     assert.equal(agentOut.exitCode, 0);
     assert.equal(agentOut.data.focusCount, 7);
     assert.equal(agentOut.data.benchmark, 'SPY');
+    assert.equal(agentOut.data.focusItems[0].healthColor, 'GREEN');
+    assert.equal(agentOut.data.focusItems[0].finDeltaYoY, 0.63);
 
-    // UI renders Step 0, unlimited focus expand button (>6), and table
+    // UI renders Step 0, unlimited focus expand button (>6), health badges, and SVG radar detail card with gap for missing dim
     const ui = new GoodStockUI();
     ui._universeTriggered = true;
     ui._usUniverseTriggered = true;
     ui.screenerMode = 'us_sop';
+    ui.usSopInspectCode = 'US01';
     const cUs = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
     ui.render(cUs, { stock: { overview: [], watchlist: [] } }, { getState: () => ({ stock: { overview: [], watchlist: [] } }) });
     assert.ok(cUs.innerHTML.includes('Step 0 · 美股大環境確認'));
     assert.ok(cUs.innerHTML.includes('🟢 順風多頭'));
     assert.ok(cUs.innerHTML.includes('🏆 今日優先行動焦點（共 7 檔，無上限）'));
     assert.ok(cUs.innerHTML.includes('展開全部符合焦點 (共 7 檔)'));
+    assert.ok(cUs.innerHTML.includes('美股五維財報雷達圖'));
+    assert.ok(cUs.innerHTML.includes('股息力 (缺)'));
+    assert.ok(cUs.innerHTML.includes('stroke-dasharray="4 3"'));
     assert.ok(cUs.innerHTML.includes('財報倒數 4 天'));
     assert.ok(cUs.innerHTML.includes('乖離過熱、等回測'));
   } finally {

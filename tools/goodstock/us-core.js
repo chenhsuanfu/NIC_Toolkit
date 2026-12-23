@@ -1,11 +1,13 @@
 /**
- * GoodStock US SOP Core Engine (Completely isolated from Taiwan stock data)
+ * GoodStock US SOP Core Engine v2 (Completely isolated from Taiwan stock data)
  * - Reads tools/goodstock/us-universe-index.json (S&P 500 + Nasdaq 100)
  * - No hardcoded seed/hot-stock fallback: missing index renders empty state cleanly
  * - Step 0: US Market Regime (SPY, QQQ, VIX, US10Y)
- * - Step 1-4: Landmine filter -> Fundamentals (SEPA / Quality / Rule of 40) -> Trend & RS -> Valuation + Guardrails
- * - Guardrails: 50MA Overextension Check + 7-day Earnings Countdown Radar
- * - Actionable Focus List: Unlimited high-conviction non-overextended, non-earnings-risk candidates
+ * - Step 1: Health Color Landmine Gatekeeper (exclude RED light + small cap < $2B)
+ * - Step 2: 5-Dimension Annual Financial Health (0-5, missing=null) & YoY Change
+ *           Styles: compounder (複利長牛) / improving (體質轉強拐點) / growth (暴風成長 SEPA/40法則)
+ * - Step 3: Trend (200MA/50MA) & Relative Strength (RS vs SPY)
+ * - Step 4: Entry Guardrails (50MA Overextension Check + 7-Day Earnings Radar) + Unlimited Focus List
  */
 
 import { agentBridge } from '../../core/agent-bridge.js';
@@ -26,38 +28,114 @@ const daysBetweenIso = (fromIso, toIso) => {
   return Math.round((b - a) / 86400000);
 };
 
+export const HEALTH_META = {
+  GREEN: { key: 'GREEN', label: '🟢 青燈', short: '青', tone: 'emerald', desc: '負債輕、付息輕鬆、自由現金流為正且短期償債力夠' },
+  YELLOW: { key: 'YELLOW', label: '🟡 黃燈', short: '黃', tone: 'amber', desc: '未踩紅線但部分財務體質指標仍有改善空間' },
+  RED: { key: 'RED', label: '🔴 紅燈', short: '紅', tone: 'rose', desc: '踩到財務紅線（負債過重、付息吃力或連兩年 FCF 為負）' },
+  GRAY: { key: 'GRAY', label: '⚪ 灰燈', short: '灰', tone: 'muted', desc: '年報資料不足，無法判定財務健康色' }
+};
+
 export const US_SOP_STYLES = {
-  sepa: {
-    key: 'sepa',
-    label: '🚀 動能成長 (SEPA)',
-    desc: '季營收/EPS 加速成長 ＋ 多頭排列 ＋ 高 RS 相對強度',
-    minMarketCapB: 2,
-    requirePositiveFcf: false,
-    maxDebtToEquity: 3.5,
-    minRs: 65,
-    minRevGrowthPct: 10
-  },
-  quality: {
-    key: 'quality',
-    label: '💎 穩健複利 (Quality)',
-    desc: '高 ROE / 營益率 ＋ 穩定正自由現金流 ＋ 合理估值',
+  compounder: {
+    key: 'compounder',
+    label: '🏆 複利長牛',
+    desc: '五維均分 ≥ 3.5 ＋ 🟢 青燈優先 ＋ 高資本配置 (ROIC/FCF)',
     minMarketCapB: 5,
-    requirePositiveFcf: true,
-    maxDebtToEquity: 2.5,
-    minRs: 50,
-    minRevGrowthPct: 3
+    minAvgScore: 3.5,
+    minRs: 50
   },
-  rule40: {
-    key: 'rule40',
-    label: '⚡ 科技 40 法則 (Rule of 40)',
-    desc: '營收 YoY% ＋ FCF 利潤率% ≥ 40% ＋ 趨勢向上',
+  improving: {
+    key: 'improving',
+    label: '🔥 體質轉強 (拐點)',
+    desc: '年度財報分數上升 (YoY ≥ +0.3) 或健康色升級，抓起飛黑馬',
     minMarketCapB: 2,
-    requirePositiveFcf: true,
-    maxDebtToEquity: 2.5,
-    minRs: 55,
-    minRuleOf40: 40
+    minDeltaYoY: 0.3,
+    minRs: 55
+  },
+  growth: {
+    key: 'growth',
+    label: '🚀 暴風成長 (SEPA / 40法則)',
+    desc: '高總營收成長 / Rule of 40 ≥ 40% ＋ 排除紅燈燒錢股 ＋ 高 RS',
+    minMarketCapB: 2,
+    minRs: 65
   }
 };
+
+const STYLE_ALIASES = {
+  sepa: 'growth',
+  rule40: 'growth',
+  quality: 'compounder'
+};
+
+/**
+ * Fallback 5-dim snapshot when reading an older us-universe-index.json that predates 4Y finHealth.
+ * Missing dimensions remain null (never coerced to 0).
+ */
+function buildFallbackFinHealth(stock) {
+  const opM = toNum(stock.operatingMarginPct);
+  const revG = toNum(stock.revenueGrowthPct);
+  const fcfM = toNum(stock.fcfMarginPct);
+  const roe = toNum(stock.roePct);
+  const d2e = toNum(stock.debtToEquity);
+  const isFinancial = /financial/i.test(String(stock.sector || ''));
+
+  const sProf = opM === null ? null : (opM < 0 ? 0.5 : opM < 5 ? 1.5 : opM < 12 ? 2.5 : opM < 20 ? 3.5 : opM < 30 ? 4.5 : 5.0);
+  const sGrow = revG === null ? null : (revG < 0 ? 0.5 : revG < 3 ? 1.5 : revG < 8 ? 2.5 : revG < 15 ? 3.5 : revG < 25 ? 4.5 : 5.0);
+
+  const redFlags = [];
+  if (!isFinancial && d2e !== null && d2e > 3.5) redFlags.push('負債比過高');
+  if (fcfM !== null && fcfM < -10) redFlags.push('自由現金流明顯為負');
+
+  let healthColor = 'GRAY';
+  let sStab = null;
+  if (d2e !== null || fcfM !== null) {
+    if (redFlags.length) {
+      healthColor = 'RED';
+      sStab = 1.0;
+    } else if ((isFinancial || d2e === null || d2e <= 1.2) && (fcfM !== null && fcfM > 0)) {
+      healthColor = 'GREEN';
+      sStab = 5.0;
+    } else {
+      healthColor = 'YELLOW';
+      sStab = 3.0;
+    }
+  }
+
+  let sCap = null;
+  if (roe !== null || fcfM !== null) {
+    let pts = 0.5;
+    if (roe !== null) pts += roe >= 20 ? 2.0 : roe >= 12 ? 1.2 : roe >= 5 ? 0.6 : 0;
+    if (fcfM !== null) pts += fcfM >= 15 ? 2.0 : fcfM >= 8 ? 1.2 : fcfM > 0 ? 0.6 : 0;
+    sCap = Math.round(clamp(pts, 0, 5) * 10) / 10;
+  }
+
+  const dims = {
+    profitability: sProf,
+    growth: sGrow,
+    dividend: null,
+    stability: sStab,
+    capitalAlloc: sCap
+  };
+  const vals = Object.values(dims).filter((v) => v !== null);
+  const avgScore = vals.length ? Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 100) / 100 : null;
+
+  return {
+    isFallbackSnapshot: true,
+    latestFy: 'TTM',
+    avgScore,
+    prevAvgScore: null,
+    deltaYoY: null,
+    healthColor,
+    prevHealthColor: null,
+    redFlags,
+    dims,
+    prevDims: null,
+    roicPct: null,
+    sharesYoYPct: null,
+    changeSummary: '尚待新版排程寫入 4 年年報歷史（目前以最新季報/TTM 估算）',
+    yearlyHistory: []
+  };
+}
 
 export const UsGoodStockCore = {
   _universeIndex: null,
@@ -120,10 +198,13 @@ export const UsGoodStockCore = {
         benchmark: 'SPY',
         universeSource: 'S&P 500 + Nasdaq 100',
         count: 0,
+        hasAnnualHealth: false,
         baselines: null,
         marketRegime: null
       };
     }
+    const stocks = Array.isArray(idx.stocks) ? idx.stocks : [];
+    const hasAnnualHealth = stocks.some((s) => s.finHealth && Array.isArray(s.finHealth.yearlyHistory) && s.finHealth.yearlyHistory.length > 0);
     return {
       loaded: true,
       loadError: null,
@@ -131,7 +212,8 @@ export const UsGoodStockCore = {
       generatedAt: idx.generatedAt || null,
       benchmark: idx.benchmark || 'SPY',
       universeSource: idx.universeSource || 'S&P 500 + Nasdaq 100',
-      count: Array.isArray(idx.stocks) ? idx.stocks.length : 0,
+      count: stocks.length,
+      hasAnnualHealth,
       baselines: idx.baselines || null,
       marketRegime: idx.marketRegime || null
     };
@@ -147,74 +229,89 @@ export const UsGoodStockCore = {
   },
 
   /**
-   * Evaluate a single US stock under the chosen SOP style and reference date.
+   * Evaluate a single US stock under the redesigned 5-Step SOP.
    */
-  evaluateStock(stock, styleKey = 'sepa', refDateIso = null) {
-    const cfg = US_SOP_STYLES[styleKey] || US_SOP_STYLES.sepa;
+  evaluateStock(stock, rawStyleKey = 'compounder', refDateIso = null, opts = {}) {
+    const styleKey = US_SOP_STYLES[rawStyleKey] ? rawStyleKey : (STYLE_ALIASES[rawStyleKey] || 'compounder');
+    const cfg = US_SOP_STYLES[styleKey];
+    const excludeRed = opts.excludeRed !== false;
+
+    const fh = stock.finHealth && stock.finHealth.dims ? stock.finHealth : buildFallbackFinHealth(stock);
+    const healthColor = HEALTH_META[fh.healthColor] ? fh.healthColor : 'GRAY';
+    const prevHealthColor = HEALTH_META[fh.prevHealthColor] ? fh.prevHealthColor : null;
+    const healthMeta = HEALTH_META[healthColor];
+
+    const avgScore = toNum(fh.avgScore);
+    const deltaYoY = toNum(fh.deltaYoY);
+    const dProf = toNum(fh.dims?.profitability);
+    const dGrow = toNum(fh.dims?.growth);
+    const dCap = toNum(fh.dims?.capitalAlloc);
+    const isHealthUpgraded = Boolean(
+      (prevHealthColor === 'RED' && (healthColor === 'YELLOW' || healthColor === 'GREEN')) ||
+      (prevHealthColor === 'YELLOW' && healthColor === 'GREEN')
+    );
+    const isImproving = Boolean((deltaYoY !== null && deltaYoY > 0) || isHealthUpgraded);
+
     const mcap = toNum(stock.marketCapB);
     const revG = toNum(stock.revenueGrowthPct);
     const epsG = toNum(stock.earningsGrowthPct);
-    const roe = toNum(stock.roePct);
-    const opM = toNum(stock.operatingMarginPct);
-    const fcfM = toNum(stock.fcfMarginPct);
     const r40 = toNum(stock.ruleOf40);
     const fwdPe = toNum(stock.forwardPe);
     const peg = toNum(stock.pegRatio);
-    const d2e = toNum(stock.debtToEquity);
     const rs = toNum(stock.rsRating);
     const dist50 = toNum(stock.distMa50Pct);
     const dd52 = toNum(stock.drawdown52wPct);
     const above50 = Boolean(stock.aboveMa50);
     const above200 = Boolean(stock.aboveMa200);
     const maBull = Boolean(stock.maBullishAligned);
-    const isFinancial = /financial/i.test(String(stock.sector || ''));
 
-    // Step 1: Landmine / Liquidity Gatekeeper
+    // Step 1: Health Color & Liquidity Gatekeeper
     const landmineReasons = [];
     if (mcap !== null && mcap < cfg.minMarketCapB) {
       landmineReasons.push(`市值 < $${cfg.minMarketCapB}B`);
     }
-    if (cfg.requirePositiveFcf && fcfM !== null && fcfM <= 0) {
-      landmineReasons.push('自由現金流為負');
-    }
-    if (!isFinancial && d2e !== null && d2e > cfg.maxDebtToEquity) {
-      landmineReasons.push(`負債權益比過高 (${d2e.toFixed(1)}x)`);
-    }
-    if (revG !== null && revG < -10) {
-      landmineReasons.push(`營收衰退 (${revG.toFixed(1)}%)`);
+    if (excludeRed && healthColor === 'RED') {
+      landmineReasons.push(...(fh.redFlags?.length ? fh.redFlags : ['財務健康色紅燈']));
     }
     const passStep1 = landmineReasons.length === 0;
 
-    // Step 2: Fundamental Score (0..45) & Gate
+    // Step 2: 5-Dim Financial Health & YoY Change Score (0..45) & Gate
     let fundScore = 0;
     let passStep2 = false;
-    if (styleKey === 'sepa') {
-      const sRev = revG !== null ? clamp(((revG + 5) / 40) * 18, 0, 18) : 6;
-      const sEps = epsG !== null ? clamp(((epsG + 5) / 50) * 15, 0, 15) : 5;
-      const sOp = opM !== null ? clamp((opM / 30) * 7, 0, 7) : 2;
-      const sFcf = fcfM !== null ? clamp((fcfM / 25) * 5, 0, 5) : 2;
-      fundScore = sRev + sEps + sOp + sFcf;
-      passStep2 = passStep1 && (
-        (revG !== null && revG >= cfg.minRevGrowthPct) ||
-        (epsG !== null && epsG >= 15)
-      );
-    } else if (styleKey === 'quality') {
-      const sRoe = roe !== null ? clamp((roe / 30) * 15, 0, 15) : 5;
-      const sOp = opM !== null ? clamp((opM / 30) * 12, 0, 12) : 4;
-      const sFcf = fcfM !== null ? clamp((fcfM / 25) * 10, 0, 10) : 3;
-      const sRev = revG !== null ? clamp(((revG + 5) / 25) * 8, 0, 8) : 3;
-      fundScore = sRoe + sOp + sFcf + sRev;
+    const baseAvgPts = avgScore !== null ? clamp((avgScore / 5.0) * 28, 0, 28) : 12;
+    const healthBonus = healthColor === 'GREEN' ? 8 : (healthColor === 'YELLOW' ? 4 : 0);
+
+    if (styleKey === 'compounder') {
+      const capBonus = dCap !== null ? clamp((dCap / 5.0) * 9, 0, 9) : 3;
+      fundScore = clamp(baseAvgPts + healthBonus + capBonus, 0, 45);
       passStep2 = passStep1 &&
-        (roe === null || roe >= 12) &&
-        (opM === null || opM >= 10) &&
-        (revG === null || revG >= cfg.minRevGrowthPct);
+        (avgScore !== null && avgScore >= cfg.minAvgScore) &&
+        (healthColor === 'GREEN' || (healthColor === 'YELLOW' && avgScore >= 3.8)) &&
+        (dCap === null || dCap >= 3.0);
+    } else if (styleKey === 'improving') {
+      const deltaBonus = deltaYoY !== null ? clamp(((deltaYoY + 0.2) / 1.2) * 14, 0, 14) : (revG !== null && revG >= 15 ? 7 : 3);
+      const upgradeBonus = isHealthUpgraded ? 5 : 0;
+      fundScore = clamp((baseAvgPts * 0.85) + (healthBonus * 0.5) + deltaBonus + upgradeBonus, 0, 45);
+      if (fh.isFallbackSnapshot) {
+        // Fallback when 4Y history hasn't been fetched yet: use quarterly rev/eps growth
+        passStep2 = passStep1 && ((revG !== null && revG >= 12) || (epsG !== null && epsG >= 15));
+      } else {
+        passStep2 = passStep1 && (
+          (deltaYoY !== null && deltaYoY >= cfg.minDeltaYoY) ||
+          isHealthUpgraded
+        ) && (avgScore === null || avgScore >= 2.8);
+      }
     } else {
-      // rule40
-      const sR40 = r40 !== null ? clamp((r40 / 65) * 26, 0, 26) : 0;
-      const sRev = revG !== null ? clamp((revG / 35) * 11, 0, 11) : 0;
-      const sFcf = fcfM !== null ? clamp((fcfM / 30) * 8, 0, 8) : 0;
-      fundScore = sR40 + sRev + sFcf;
-      passStep2 = passStep1 && r40 !== null && r40 >= cfg.minRuleOf40;
+      // growth (SEPA / Rule of 40)
+      const growPts = dGrow !== null ? clamp((dGrow / 5.0) * 14, 0, 14) : 4;
+      const r40Pts = r40 !== null ? clamp((r40 / 60) * 12, 0, 12) : 4;
+      const revPts = revG !== null ? clamp(((revG + 5) / 35) * 11, 0, 11) : 4;
+      fundScore = clamp(growPts + r40Pts + revPts + healthBonus, 0, 45);
+      passStep2 = passStep1 && (
+        (dGrow !== null && dGrow >= 3.5) ||
+        (revG !== null && revG >= 15) ||
+        (r40 !== null && r40 >= 40)
+      );
     }
 
     // Step 3: Trend & RS Score (0..35) & Gate
@@ -223,7 +320,6 @@ export const UsGoodStockCore = {
     else if (above50 && above200) trendScore += 11;
     else if (above200) trendScore += 6;
     else if (above50) trendScore += 4;
-
     if (rs !== null) {
       trendScore += clamp((rs / 99) * 20, 0, 20);
     }
@@ -241,7 +337,6 @@ export const UsGoodStockCore = {
       else if (fwdPe > 60) valScore -= 3;
     }
 
-    // 50MA Extension Guardrail
     const isHealthyZone = dist50 !== null && dist50 >= -3 && dist50 <= 12;
     const isWarmZone = dist50 !== null && dist50 > 12 && dist50 <= 20;
     const isOverextended = dist50 !== null && dist50 > 20;
@@ -250,14 +345,12 @@ export const UsGoodStockCore = {
     else if (isOverextended) valScore -= 6;
     valScore = clamp(valScore, 0, 20);
 
-    // 7-Day Earnings Countdown Radar
     const refIso = refDateIso || stock.asOfDate || new Date().toISOString().slice(0, 10);
     const daysToEarnings = daysBetweenIso(refIso, stock.nextEarningsDate);
     const isEarningsSoon = daysToEarnings !== null && daysToEarnings >= 0 && daysToEarnings <= 7;
 
     const totalScore = Math.round(clamp(fundScore + trendScore + valScore, 0, 100) * 10) / 10;
 
-    // Actionable Tag & Guardrail Flags
     let actionTag;
     if (isEarningsSoon) {
       actionTag = {
@@ -278,14 +371,14 @@ export const UsGoodStockCore = {
         key: 'PRIORITY_BUY',
         label: '🟢 優先關注',
         tone: 'emerald',
-        summary: `多頭排列 + RS ${rs ?? '—'} + 距 50MA ${dist50 >= 0 ? '+' : ''}${dist50.toFixed(1)}% 健康買點區`
+        summary: `財報 ${avgScore !== null ? avgScore.toFixed(1) : '—'} 分 (${healthMeta.short}燈) + 多頭排列 + RS ${rs ?? '—'} + 健康買點`
       };
     } else if (passStep3 && above50 && (dist50 === null || dist50 <= 15) && totalScore >= 55) {
       actionTag = {
         key: 'PULLBACK_WATCH',
         label: '🔵 回測觀察',
         tone: 'blue',
-        summary: '基本面與趨勢合格，可列入觀察清單分批佈局'
+        summary: '財報體質與趨勢合格，可列入觀察清單分批佈局'
       };
     } else {
       actionTag = {
@@ -296,8 +389,6 @@ export const UsGoodStockCore = {
       };
     }
 
-    // Unlimited Actionable Focus qualification:
-    // Must pass Step 1-3, not overextended (dist50 <= 15% and >= -5%), not within 7-day earnings window, above 50MA & 200MA, score >= 60
     const isActionableFocus = Boolean(
       passStep3 &&
       above50 &&
@@ -308,25 +399,32 @@ export const UsGoodStockCore = {
       totalScore >= 60
     );
 
-    // Concise 3-second plain-language reason
     const reasonParts = [];
-    if (styleKey === 'rule40' && r40 !== null) reasonParts.push(`Rule40 ${r40.toFixed(0)}%`);
+    if (avgScore !== null) {
+      const deltaTxt = deltaYoY !== null ? ` (${deltaYoY >= 0 ? '▲+' : '▼'}${deltaYoY.toFixed(2)})` : '';
+      reasonParts.push(`體質 ${avgScore.toFixed(1)}/5${deltaTxt}`);
+    }
+    if (isHealthUpgraded) reasonParts.push(`健康色升級 ${HEALTH_META[prevHealthColor].short}→${healthMeta.short}`);
     if (revG !== null) reasonParts.push(`營收 ${revG >= 0 ? '+' : ''}${revG.toFixed(0)}%`);
-    if (epsG !== null && styleKey === 'sepa') reasonParts.push(`EPS ${epsG >= 0 ? '+' : ''}${epsG.toFixed(0)}%`);
-    if (roe !== null && styleKey === 'quality') reasonParts.push(`ROE ${roe.toFixed(0)}%`);
     if (rs !== null) reasonParts.push(`RS ${rs}`);
     if (dist50 !== null) {
       const zoneTxt = isHealthyZone ? '健康買點' : (isOverextended ? '乖離過熱' : '距50MA');
       reasonParts.push(`${zoneTxt} ${dist50 >= 0 ? '+' : ''}${dist50.toFixed(1)}%`);
     }
-    if (dd52 !== null && dd52 >= -10) {
-      reasonParts.push(`距52W高 ${dd52.toFixed(1)}%`);
-    }
+    if (dd52 !== null && dd52 >= -10) reasonParts.push(`距52W高 ${dd52.toFixed(1)}%`);
 
     return {
       ...stock,
+      finHealth: fh,
       sop: {
         style: styleKey,
+        healthColor,
+        prevHealthColor,
+        healthMeta,
+        avgScore,
+        deltaYoY,
+        isHealthUpgraded,
+        isImproving,
         passStep1,
         passStep2,
         passStep3,
@@ -349,12 +447,16 @@ export const UsGoodStockCore = {
   },
 
   /**
-   * Run full US 4-Step SOP funnel across the loaded US universe.
+   * Run full redesigned US 5-Step SOP funnel across the loaded US universe.
    */
   runUsSop(options = {}) {
-    const styleKey = US_SOP_STYLES[options.style] ? options.style : 'sepa';
+    const rawStyle = options.style || 'compounder';
+    const styleKey = US_SOP_STYLES[rawStyle] ? rawStyle : (STYLE_ALIASES[rawStyle] || 'compounder');
     const sectorFilter = options.sector || 'ALL';
-    const strictTrend = options.strictTrend !== false; // default true
+    const healthFilter = options.healthFilter || 'ALL'; // 'ALL' | 'GREEN' | 'YELLOW'
+    const onlyImproving = Boolean(options.onlyImproving);
+    const excludeRed = options.excludeRed !== false;
+    const strictTrend = options.strictTrend !== false;
     const onlyFocus = Boolean(options.onlyFocus);
     const meta = this.getMeta();
 
@@ -382,23 +484,23 @@ export const UsGoodStockCore = {
     const evaluated = [];
     for (const s of rawStocks) {
       if (sectorFilter !== 'ALL' && s.sector !== sectorFilter) continue;
-      const ev = this.evaluateStock(s, styleKey, refDate);
+      const ev = this.evaluateStock(s, styleKey, refDate, { excludeRed });
+      if (healthFilter !== 'ALL' && ev.sop.healthColor !== healthFilter) continue;
+      if (onlyImproving && !ev.sop.isImproving) continue;
+
       if (ev.sop.passStep1) step1Safe += 1;
       if (ev.sop.passStep2) step2Fundamental += 1;
       if (ev.sop.passStep3) step3TrendRs += 1;
       evaluated.push(ev);
     }
 
-    // Sort by totalScore desc, then rsRating desc, then marketCapB desc
     evaluated.sort((a, b) =>
       (b.sop.totalScore - a.sop.totalScore) ||
-      ((b.rsRating || 0) - (a.rsRating || 0)) ||
-      ((b.marketCapB || 0) - (a.marketCapB || 0))
+      ((b.sop.avgScore || 0) - (a.sop.avgScore || 0)) ||
+      ((b.rsRating || 0) - (a.rsRating || 0))
     );
 
-    // Unlimited actionable focus items
     const focusItems = evaluated.filter((s) => s.sop.isActionableFocus);
-
     let items = evaluated.filter((s) => (strictTrend ? s.sop.passStep3 : s.sop.passStep2));
     if (onlyFocus) items = focusItems;
 
@@ -427,63 +529,58 @@ export const UsGoodStockCore = {
 
 // Register isolated headless module for AI Agent & CLI
 agentBridge.registerModule('goodstock-us', {
-  description: '好股價美股選股 SOP (S&P 500 + Nasdaq 100)：獨立美股資料與 Step 0 大環境 + Step 1~4 漏斗 + 50MA 乖離防呆 + 財報日雷達',
+  description: '好股價美股選股 SOP v2 (S&P 500 + Nasdaq 100)：獨立美股資料、Step 0 大環境、Step 1 健康色排雷、Step 2 五維年報體質與年度變化、Step 3 RS 趨勢與 Step 4 進場護欄',
   actions: {
     runUsSop: (_state, params) => {
       const res = UsGoodStockCore.runUsSop(params || {});
+      const mapItem = (s) => ({
+        code: s.code,
+        name: s.name,
+        sector: s.sector,
+        price: s.price,
+        totalScore: s.sop.totalScore,
+        healthColor: s.sop.healthColor,
+        prevHealthColor: s.sop.prevHealthColor,
+        finAvgScore: s.sop.avgScore,
+        finDeltaYoY: s.sop.deltaYoY,
+        finDims: s.finHealth?.dims || null,
+        rsRating: s.rsRating,
+        distMa50Pct: s.distMa50Pct,
+        revenueGrowthPct: s.revenueGrowthPct,
+        ruleOf40: s.ruleOf40,
+        forwardPe: s.forwardPe,
+        nextEarningsDate: s.nextEarningsDate,
+        actionTag: s.sop.actionTag.label,
+        summaryReason: s.sop.summaryReason,
+        changeSummary: s.finHealth?.changeSummary || ''
+      });
       return {
         loaded: res.loaded,
         asOfDate: res.meta.asOfDate,
         benchmark: res.meta.benchmark,
+        hasAnnualHealth: res.meta.hasAnnualHealth,
         style: res.style,
         marketRegime: res.marketRegime,
         funnel: res.funnel,
         focusCount: res.focusItems.length,
-        focusItems: res.focusItems.map((s) => ({
-          code: s.code,
-          name: s.name,
-          sector: s.sector,
-          price: s.price,
-          totalScore: s.sop.totalScore,
-          rsRating: s.rsRating,
-          distMa50Pct: s.distMa50Pct,
-          revenueGrowthPct: s.revenueGrowthPct,
-          ruleOf40: s.ruleOf40,
-          forwardPe: s.forwardPe,
-          nextEarningsDate: s.nextEarningsDate,
-          actionTag: s.sop.actionTag.label,
-          summaryReason: s.sop.summaryReason
-        })),
+        focusItems: res.focusItems.map(mapItem),
         itemsCount: res.items.length,
-        items: res.items.map((s) => ({
-          code: s.code,
-          name: s.name,
-          sector: s.sector,
-          price: s.price,
-          totalScore: s.sop.totalScore,
-          rsRating: s.rsRating,
-          distMa50Pct: s.distMa50Pct,
-          revenueGrowthPct: s.revenueGrowthPct,
-          earningsGrowthPct: s.earningsGrowthPct,
-          ruleOf40: s.ruleOf40,
-          forwardPe: s.forwardPe,
-          pegRatio: s.pegRatio,
-          nextEarningsDate: s.nextEarningsDate,
-          actionTag: s.sop.actionTag.label,
-          summaryReason: s.sop.summaryReason
-        }))
+        items: res.items.map(mapItem)
       };
     }
   },
   schemas: [
     {
       name: 'runUsSop',
-      description: '執行美股四步選股 SOP（含 Step 0 大環境、50MA 乖離防呆、財報日倒數、無上限優先行動焦點）',
+      description: '執行美股五步選股 SOP（Step 0 大環境 + Step 1 健康色排雷 + Step 2 五維年報體質與年度變化 + Step 3 RS 趨勢 + Step 4 乖離與財報護欄）',
       parameters: {
         type: 'object',
         properties: {
-          style: { type: 'string', enum: ['sepa', 'quality', 'rule40'], description: '風格：sepa(動能成長) / quality(穩健複利) / rule40(科技40法則)' },
+          style: { type: 'string', enum: ['compounder', 'improving', 'growth'], description: '風格：compounder(複利長牛) / improving(體質轉強拐點) / growth(暴風成長)' },
           sector: { type: 'string', description: '產業過濾，預設 ALL' },
+          healthFilter: { type: 'string', enum: ['ALL', 'GREEN', 'YELLOW'], description: '財務健康色篩選' },
+          onlyImproving: { type: 'boolean', description: '只顯示年度體質轉強 (deltaYoY > 0 或健康色升級)' },
+          excludeRed: { type: 'boolean', description: '排除紅燈地雷股，預設 true' },
           strictTrend: { type: 'boolean', description: '是否要求 Step 3 多頭趨勢與 RS 門檻，預設 true' },
           onlyFocus: { type: 'boolean', description: '僅回傳今日優先行動焦點標的' },
           limit: { type: 'number', description: '回傳筆數上限（0 或省略為不限制）' }

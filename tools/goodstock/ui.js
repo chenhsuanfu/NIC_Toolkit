@@ -1,6 +1,6 @@
 import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
-import { UsGoodStockCore, US_SOP_STYLES } from './us-core.js';
+import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META } from './us-core.js';
 
 const isFiniteNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const fmtFixed = (v, d = 2, suffix = '') => (isFiniteNum(v) ? `${Number(v).toFixed(d)}${suffix}` : '—');
@@ -74,10 +74,14 @@ export class GoodStockUI {
     };
 
     // Isolated US SOP state (completely separate from TW stock data)
-    this.usSopStyle = 'sepa';
+    this.usSopStyle = 'compounder';
     this.usSopSector = 'ALL';
+    this.usSopHealthFilter = 'ALL';
+    this.usSopOnlyImproving = false;
+    this.usSopExcludeRed = true;
     this.usSopStrictTrend = true;
     this.usSopExpandFocus = false;
+    this.usSopInspectCode = null;
     this.usSopSort = { col: 'totalScore', dir: 'desc' };
     this._usUniverseTriggered = false;
 
@@ -723,6 +727,8 @@ export class GoodStockUI {
     return [...list].sort((a, b) => {
       if (col === 'code') return String(a.code || '').localeCompare(String(b.code || '')) * mul;
       if (col === 'totalScore') return cmpNullableNum(a.sop?.totalScore, b.sop?.totalScore, mul);
+      if (col === 'finAvgScore') return cmpNullableNum(a.sop?.avgScore, b.sop?.avgScore, mul);
+      if (col === 'finDeltaYoY') return cmpNullableNum(a.sop?.deltaYoY, b.sop?.deltaYoY, mul);
       if (col === 'rsRating') return cmpNullableNum(a.rsRating, b.rsRating, mul);
       if (col === 'revenueGrowthPct') return cmpNullableNum(a.revenueGrowthPct, b.revenueGrowthPct, mul);
       if (col === 'earningsGrowthPct') return cmpNullableNum(a.earningsGrowthPct, b.earningsGrowthPct, mul);
@@ -741,10 +747,171 @@ export class GoodStockUI {
     return `<th data-us-sort-col="${col}" data-us-sort-def="${defaultDir}" style="text-align:${align}; cursor:pointer; user-select:none; white-space:nowrap;">${label}${arrow}</th>`;
   }
 
+  /**
+   * 5-axis SVG Radar Chart:
+   * - Solid line: current fiscal year; Dashed line: previous fiscal year
+   * - Missing dimension (null) is rendered as a gap (NOT zero!)
+   */
+  _renderUsRadarSvg(dims, prevDims) {
+    const axes = [
+      { key: 'profitability', label: '獲利力' },
+      { key: 'growth', label: '成長力' },
+      { key: 'dividend', label: '股息力' },
+      { key: 'stability', label: '財務穩健' },
+      { key: 'capitalAlloc', label: '資本配置' }
+    ];
+    const cx = 130;
+    const cy = 115;
+    const maxR = 76;
+    const pt = (idx, val) => {
+      const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / 5;
+      const r = (Math.max(0, Math.min(5, val)) / 5) * maxR;
+      return [cx + r * Math.cos(ang), cy + r * Math.sin(ang)];
+    };
+
+    const rings = [1, 2, 3, 4, 5].map((lv) => {
+      const pts = axes.map((_, i) => pt(i, lv).map((n) => n.toFixed(1)).join(',')).join(' ');
+      return `<polygon points="${pts}" fill="none" stroke="rgba(148,163,184,0.22)" stroke-width="1" />`;
+    }).join('');
+
+    const spokes = axes.map((ax, i) => {
+      const [x2, y2] = pt(i, 5);
+      const [lx, ly] = pt(i, 6.2);
+      const val = dims?.[ax.key];
+      const valTxt = isFiniteNum(val) ? Number(val).toFixed(1) : '缺';
+      return `
+        <line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(148,163,184,0.25)" stroke-width="1" />
+        <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" dominant-baseline="middle" fill="currentColor" style="font-size:10.5px; font-weight:600;">${ax.label} (${valTxt})</text>
+      `;
+    }).join('');
+
+    const buildSeries = (dObj, stroke, fill, dashed) => {
+      if (!dObj) return '';
+      const vals = axes.map((a) => (isFiniteNum(dObj[a.key]) ? Number(dObj[a.key]) : null));
+      const allPresent = vals.every((v) => v !== null);
+      const dashAttr = dashed ? 'stroke-dasharray="4 3"' : '';
+      let out = '';
+
+      if (allPresent) {
+        const pts = vals.map((v, i) => pt(i, v).map((n) => n.toFixed(1)).join(',')).join(' ');
+        out += `<polygon points="${pts}" fill="${fill}" stroke="${stroke}" stroke-width="2" ${dashAttr} />`;
+      } else {
+        // Draw segments only between adjacent non-null axes (gap for missing values)
+        for (let i = 0; i < 5; i++) {
+          const next = (i + 1) % 5;
+          if (vals[i] !== null && vals[next] !== null) {
+            const [x1, y1] = pt(i, vals[i]);
+            const [x2, y2] = pt(next, vals[next]);
+            out += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${stroke}" stroke-width="2" ${dashAttr} />`;
+          }
+        }
+      }
+      vals.forEach((v, i) => {
+        if (v !== null) {
+          const [x, y] = pt(i, v);
+          out += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${dashed ? 2.5 : 3.5}" fill="${stroke}" />`;
+        }
+      });
+      return out;
+    };
+
+    return `
+      <svg viewBox="0 0 260 230" width="240" height="212" style="max-width:100%; overflow:visible;" aria-label="美股五維財報雷達圖">
+        ${rings}
+        ${spokes}
+        ${buildSeries(prevDims, 'rgba(148,163,184,0.85)', 'rgba(148,163,184,0.08)', true)}
+        ${buildSeries(dims, '#3b82f6', 'rgba(59,130,246,0.22)', false)}
+      </svg>
+    `;
+  }
+
+  _renderUsHealthDetailCard(stock) {
+    if (!stock) return '';
+    const fh = stock.finHealth || {};
+    const hm = stock.sop.healthMeta || HEALTH_META.GRAY;
+    const toneCls = hm.tone === 'emerald' ? 'pill-emerald' : hm.tone === 'rose' ? 'pill-rose' : hm.tone === 'amber' ? 'pill-amber' : '';
+    const history = Array.isArray(fh.yearlyHistory) ? fh.yearlyHistory : [];
+
+    return `
+      <div class="card" style="margin-bottom:14px; border:1px solid var(--accent-blue);">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span class="font-mono" style="font-size:17px; font-weight:800; color:var(--accent-blue);">${stock.code}</span>
+            <span style="font-weight:700;">${stock.name}</span>
+            <span class="pill ${toneCls}">${hm.label}</span>
+            <span class="pill">五維均分 ${fmtFixed(stock.sop.avgScore, 2)} / 5.0</span>
+            ${this._renderDeltaBadge(stock.sop.deltaYoY, '年 ')}
+          </div>
+          <div style="display:flex; gap:6px;">
+            <a href="https://finance.yahoo.com/quote/${encodeURIComponent(stock.code)}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">Yahoo 財經</a>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-us-close-inspect">✕ 關閉</button>
+          </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center;">
+          <div style="display:flex; flex-direction:column; align-items:center;">
+            ${this._renderUsRadarSvg(fh.dims, fh.prevDims)}
+            <div class="text-muted" style="font-size:11px; margin-top:2px;">
+              藍實線：最新年度 (${fh.latestFy || '—'}) ｜ 灰虛線：前一年 ｜ 缺值畫成缺角不補 0
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:8px; font-size:12.5px;">
+            <div style="padding:8px 10px; border-radius:8px; background:var(--bg-subtle);">
+              <div style="font-weight:700; margin-bottom:3px;">體質變化與股數對照</div>
+              <div>${fh.changeSummary || '—'}</div>
+            </div>
+            ${history.length ? `
+              <div class="table-wrap">
+                <table class="data-table" style="font-size:11.5px;">
+                  <thead>
+                    <tr>
+                      <th>年度</th>
+                      <th>健康色</th>
+                      <th style="text-align:right;">均分</th>
+                      <th style="text-align:right;">獲利</th>
+                      <th style="text-align:right;">成長</th>
+                      <th style="text-align:right;">股息</th>
+                      <th style="text-align:right;">穩健</th>
+                      <th style="text-align:right;">資本</th>
+                      <th style="text-align:right;">總營收YoY</th>
+                      <th style="text-align:right;">股數YoY</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${history.map((yr) => {
+                      const yh = HEALTH_META[yr.healthColor] || HEALTH_META.GRAY;
+                      return `
+                        <tr>
+                          <td class="font-mono" style="font-weight:700;">FY${yr.fy}</td>
+                          <td>${yh.label}</td>
+                          <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(yr.avgScore, 2)}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.profitability, 1)}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.growth, 1)}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.dividend, 1)}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.stability, 1)}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.capitalAlloc, 1)}</td>
+                          <td class="font-mono ${pctToneClass(yr.revYoYPct)}" style="text-align:right;">${fmtSignedPct(yr.revYoYPct, 1)}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtSignedPct(yr.sharesYoYPct, 1)}</td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : `<div class="text-muted" style="font-size:12px;">目前索引為舊版單季格式，請觸發上方「⚡ 觸發美股更新」以寫入近 4 年完整年報歷史。</div>`}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   _renderUsSopScreener() {
     const res = UsGoodStockCore.runUsSop({
       style: this.usSopStyle,
       sector: this.usSopSector,
+      healthFilter: this.usSopHealthFilter,
+      onlyImproving: this.usSopOnlyImproving,
+      excludeRed: this.usSopExcludeRed,
       strictTrend: this.usSopStrictTrend
     });
     const meta = res.meta;
@@ -762,6 +929,7 @@ export class GoodStockUI {
             <span class="text-muted">·</span>
             <span class="text-muted">RS 基準：<strong class="font-mono">${meta.benchmark || 'SPY'}</strong></span>
             ${meta.loaded ? `<span class="pill pill-emerald">共 ${meta.count} 檔</span>` : ''}
+            ${meta.loaded && !meta.hasAnnualHealth ? `<span class="pill pill-amber">尚待更新 4 年年報歷史（請點右側觸發更新）</span>` : ''}
           </div>
           <div style="display:flex; flex-wrap:wrap; gap:6px;">
             <a class="btn btn-ghost btn-sm" href="https://github.com/chenhsuanfu/NIC_Toolkit/actions/workflows/update-us-goodstock.yml" target="_blank" rel="noopener">
@@ -810,6 +978,10 @@ export class GoodStockUI {
     const focusAll = res.focusItems || [];
     const focusVisible = this.usSopExpandFocus ? focusAll : focusAll.slice(0, 6);
 
+    const inspectedStock = this.usSopInspectCode
+      ? (focusAll.find((s) => s.code === this.usSopInspectCode) || sortedItems.find((s) => s.code === this.usSopInspectCode) || null)
+      : null;
+
     const styleBtn = (st) => `
       <button type="button" class="btn ${this.usSopStyle === st.key ? 'btn-primary' : 'btn-ghost'}" data-us-style="${st.key}" style="text-align:left; padding:8px 12px; display:flex; flex-direction:column; gap:2px;">
         <span style="font-weight:700; font-size:13px;">${st.label}</span>
@@ -854,29 +1026,43 @@ export class GoodStockUI {
 
       <!-- Step 1-4 Funnel & Style Controls -->
       <div class="card" style="margin-bottom:14px;">
-        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
           <div style="display:flex; flex-wrap:wrap; gap:8px;">
             ${Object.values(US_SOP_STYLES).map(styleBtn).join('')}
           </div>
-          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
-            <select class="form-select" id="us-sop-sector" style="min-width:150px;">
-              <option value="ALL">全部產業 (${res.funnel.total})</option>
-              ${sectors.map((sec) => `<option value="${sec}" ${this.usSopSector === sec ? 'selected' : ''}>${sec}</option>`).join('')}
-            </select>
-            <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer; padding:6px 10px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
-              <input type="checkbox" id="us-sop-strict-trend" ${this.usSopStrictTrend ? 'checked' : ''} />
-              <span><strong>Step 3 嚴格趨勢：</strong>站上 200MA + 高 RS</span>
-            </label>
-          </div>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px;">
+          <select class="form-select" id="us-sop-sector" style="min-width:140px;">
+            <option value="ALL">全部產業 (${res.funnel.total})</option>
+            ${sectors.map((sec) => `<option value="${sec}" ${this.usSopSector === sec ? 'selected' : ''}>${sec}</option>`).join('')}
+          </select>
+          <select class="form-select" id="us-sop-health" style="min-width:120px;">
+            <option value="ALL" ${this.usSopHealthFilter === 'ALL' ? 'selected' : ''}>全部健康色</option>
+            <option value="GREEN" ${this.usSopHealthFilter === 'GREEN' ? 'selected' : ''}>🟢 只看青燈</option>
+            <option value="YELLOW" ${this.usSopHealthFilter === 'YELLOW' ? 'selected' : ''}>🟡 只看黃燈</option>
+          </select>
+          <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; padding:5px 9px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
+            <input type="checkbox" id="us-sop-only-improving" ${this.usSopOnlyImproving ? 'checked' : ''} />
+            <span>只看體質轉強 (▲YoY)</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; padding:5px 9px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
+            <input type="checkbox" id="us-sop-exclude-red" ${this.usSopExcludeRed ? 'checked' : ''} />
+            <span>Step 1 排除 🔴 紅燈</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; padding:5px 9px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
+            <input type="checkbox" id="us-sop-strict-trend" ${this.usSopStrictTrend ? 'checked' : ''} />
+            <span>Step 3 嚴格趨勢+RS</span>
+          </label>
         </div>
 
         <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:12px; padding:8px 10px; border-radius:8px; background:var(--bg-elevated, rgba(255,255,255,0.03));">
-          <span><strong>漏斗篩選：</strong></span>
+          <span><strong>五步漏斗：</strong></span>
           <span class="pill">母體 ${res.funnel.total}</span>
           <span class="text-muted">→</span>
-          <span class="pill">Step 1 排雷 ${res.funnel.step1Safe}</span>
+          <span class="pill">Step 1 健康色排雷 ${res.funnel.step1Safe}</span>
           <span class="text-muted">→</span>
-          <span class="pill">Step 2 基本面 ${res.funnel.step2Fundamental}</span>
+          <span class="pill">Step 2 五維體質 ${res.funnel.step2Fundamental}</span>
           <span class="text-muted">→</span>
           <span class="pill pill-blue">Step 3 趨勢+RS ${res.funnel.step3TrendRs}</span>
           <span class="text-muted">→</span>
@@ -884,13 +1070,15 @@ export class GoodStockUI {
         </div>
       </div>
 
+      ${inspectedStock ? this._renderUsHealthDetailCard(inspectedStock) : ''}
+
       <!-- Unlimited Actionable Focus Cards -->
       <div class="card" style="margin-bottom:14px;">
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div>
             <div class="card-title">🏆 今日優先行動焦點（共 ${focusAll.length} 檔，無上限）</div>
             <div class="text-muted" style="font-size:12px; margin-top:2px;">
-              自動剔除「50MA 乖離過熱 (&gt;+15%)」與「7 天內即將公布財報」標的，直接列出當下最安全且動能最強候選。
+              自動剔除 🔴 紅燈地雷、「50MA 乖離過熱 (&gt;+15%)」與「7 天內即將財報」標的；點「體質」可展開五維雷達與 4 年變化。
             </div>
           </div>
           ${focusAll.length > 6 ? `
@@ -908,31 +1096,35 @@ export class GoodStockUI {
 
         ${focusVisible.length === 0 ? `
           <div class="text-muted" style="text-align:center; padding:18px; font-size:13px;">
-            目前風格與產業條件下暫無同時通過排雷、趨勢與乖離防呆的焦點標的，可切換風格或檢視下方完整候選表。
+            目前風格與篩選條件下暫無同時通過排雷、趨勢與乖離防呆的焦點標的，可切換風格或檢視下方完整候選表。
           </div>
         ` : `
-          <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:10px;">
+          <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(265px, 1fr)); gap:10px;">
             ${focusVisible.map((s) => `
-              <div style="padding:12px; border-radius:10px; border:1px solid var(--border-color); background:var(--bg-subtle); display:flex; flex-direction:column; gap:6px;">
+              <div style="padding:12px; border-radius:10px; border:1px solid ${this.usSopInspectCode === s.code ? 'var(--accent-blue)' : 'var(--border-color)'}; background:var(--bg-subtle); display:flex; flex-direction:column; gap:6px;">
                 <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
                   <div>
-                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-                      <a href="https://finance.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener" class="font-mono" style="font-weight:800; font-size:15px; color:var(--accent-blue); text-decoration:none;">
+                    <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
+                      <button type="button" data-us-inspect="${s.code}" class="font-mono" style="background:none; border:none; padding:0; cursor:pointer; font-weight:800; font-size:15px; color:var(--accent-blue);">
                         ${s.code}
-                      </a>
-                      <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:10.5px;">${s.sop.actionTag.label}</span>
+                      </button>
+                      <span class="pill ${toneToPill(s.sop.healthMeta.tone)}" style="font-size:10px;">${s.sop.healthMeta.label}</span>
+                      <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:10px;">${s.sop.actionTag.label}</span>
                     </div>
                     <div class="text-muted" style="font-size:11.5px; margin-top:2px;">${s.name} · ${s.sector}</div>
                   </div>
                   <div class="font-mono" style="text-align:right;">
                     <div style="font-size:16px; font-weight:800;" class="${s.sop.totalScore >= 75 ? 'text-emerald' : ''}">${fmtFixed(s.sop.totalScore, 1)}</div>
-                    <div class="text-muted" style="font-size:10px;">綜合分</div>
+                    <div class="text-muted" style="font-size:10px;">體質 ${fmtFixed(s.sop.avgScore, 1)}/5</div>
                   </div>
                 </div>
                 <div style="font-size:12px; line-height:1.45;">${s.sop.summaryReason}</div>
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:auto; padding-top:4px; border-top:1px dashed var(--border-color); font-size:11.5px;">
-                  <span class="font-mono"><strong>$${fmtFixed(s.price, 2)}</strong> · FwdPE ${fmtFixed(s.forwardPe, 1)}</span>
-                  <button type="button" class="btn btn-ghost btn-sm" data-us-watch="${s.code}" data-us-price="${s.price || 0}" style="padding:2px 8px; font-size:11px;">＋觀察</button>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:auto; padding-top:4px; border-top:1px dashed var(--border-color); font-size:11.5px; gap:4px;">
+                  <span class="font-mono"><strong>$${fmtFixed(s.price, 2)}</strong> · RS ${s.rsRating ?? '—'}</span>
+                  <div style="display:flex; gap:4px;">
+                    <button type="button" class="btn btn-ghost btn-sm" data-us-inspect="${s.code}" style="padding:2px 7px; font-size:11px;">📊 體質</button>
+                    <button type="button" class="btn btn-ghost btn-sm" data-us-watch="${s.code}" data-us-price="${s.price || 0}" style="padding:2px 7px; font-size:11px;">＋觀察</button>
+                  </div>
                 </div>
               </div>
             `).join('')}
@@ -945,7 +1137,7 @@ export class GoodStockUI {
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div class="card-title">Step 4 · 美股 SOP 完整候選清單（共 ${sortedItems.length} 檔合格）</div>
           <div class="text-muted" style="font-size:12px;">
-            點擊表頭可排序 · 乖離率採 (現價 - 50MA) / 50MA · 7 天內財報自動標記警示
+            點擊代號或「體質」展開五維雷達圖（實線今年 vs. 虛線去年）與近 4 年變化表
           </div>
         </div>
 
@@ -954,13 +1146,13 @@ export class GoodStockUI {
             <thead>
               <tr>
                 ${this._usSortTh('code', '代號 / 公司', 'asc', 'left')}
-                <th>行動建議</th>
+                <th>健康色 / 行動</th>
+                ${this._usSortTh('finAvgScore', '五維體質 (年變化)', 'desc', 'right')}
                 ${this._usSortTh('totalScore', '綜合分', 'desc', 'right')}
                 ${this._usSortTh('price', '股價', 'desc', 'right')}
-                ${this._usSortTh('rsRating', 'RS (vs SPY)', 'desc', 'right')}
-                ${this._usSortTh('distMa50Pct', '距 50MA 乖離', 'asc', 'right')}
+                ${this._usSortTh('rsRating', 'RS', 'desc', 'right')}
+                ${this._usSortTh('distMa50Pct', '50MA 乖離', 'asc', 'right')}
                 ${this._usSortTh('revenueGrowthPct', '營收 YoY', 'desc', 'right')}
-                ${this._usSortTh('earningsGrowthPct', 'EPS YoY', 'desc', 'right')}
                 ${this._usSortTh('ruleOf40', 'Rule 40', 'desc', 'right')}
                 ${this._usSortTh('forwardPe', 'Fwd PE / PEG', 'asc', 'right')}
                 <th>下次財報</th>
@@ -971,18 +1163,23 @@ export class GoodStockUI {
               ${visibleItems.map((s) => `
                 <tr>
                   <td>
-                    <a href="https://finance.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener" class="font-mono" style="font-weight:700; color:var(--accent-blue); text-decoration:none;">
+                    <button type="button" data-us-inspect="${s.code}" class="font-mono" style="background:none; border:none; padding:0; cursor:pointer; font-weight:700; color:var(--accent-blue); text-align:left;">
                       ${s.code}
-                    </a>
+                    </button>
                     <div class="text-muted" style="font-size:11px;">${s.name} · ${s.sector}</div>
                   </td>
                   <td>
-                    <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:11px; white-space:nowrap;" title="${s.sop.actionTag.summary}">
-                      ${s.sop.actionTag.label}
-                    </span>
+                    <div style="display:flex; flex-direction:column; gap:3px; align-items:flex-start;">
+                      <span class="pill ${toneToPill(s.sop.healthMeta.tone)}" style="font-size:10.5px;" title="${s.sop.healthMeta.desc}">${s.sop.healthMeta.label}</span>
+                      <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:10.5px; white-space:nowrap;" title="${s.sop.actionTag.summary}">${s.sop.actionTag.label}</span>
+                    </div>
                   </td>
-                  <td class="font-mono" style="text-align:right; font-weight:800;" class="${s.sop.totalScore >= 75 ? 'text-emerald' : ''}">
-                    ${fmtFixed(s.sop.totalScore, 1)}
+                  <td class="font-mono" style="text-align:right;">
+                    <div style="font-weight:700;">${fmtFixed(s.sop.avgScore, 2)} <span class="text-muted" style="font-size:10px;">/5</span></div>
+                    <div style="margin-top:2px;">${this._renderDeltaBadge(s.sop.deltaYoY, '年 ')}</div>
+                  </td>
+                  <td class="font-mono" style="text-align:right; font-weight:800;">
+                    <span class="${s.sop.totalScore >= 75 ? 'text-emerald' : ''}">${fmtFixed(s.sop.totalScore, 1)}</span>
                   </td>
                   <td class="font-mono" style="text-align:right;">$${fmtFixed(s.price, 2)}</td>
                   <td class="font-mono" style="text-align:right; font-weight:700;">
@@ -994,7 +1191,6 @@ export class GoodStockUI {
                     </span>
                   </td>
                   <td class="font-mono ${pctToneClass(s.revenueGrowthPct)}" style="text-align:right;">${fmtSignedPct(s.revenueGrowthPct, 1)}</td>
-                  <td class="font-mono ${pctToneClass(s.earningsGrowthPct)}" style="text-align:right;">${fmtSignedPct(s.earningsGrowthPct, 1)}</td>
                   <td class="font-mono ${(s.ruleOf40 || 0) >= 40 ? 'text-emerald' : ''}" style="text-align:right; font-weight:700;">${fmtFixed(s.ruleOf40, 1, '%')}</td>
                   <td class="font-mono" style="text-align:right;">
                     <div>${fmtFixed(s.forwardPe, 1)}</div>
@@ -1008,11 +1204,14 @@ export class GoodStockUI {
                       : '<span class="text-muted">—</span>'}
                   </td>
                   <td>
-                    <button type="button" class="btn btn-ghost btn-sm" data-us-watch="${s.code}" data-us-price="${s.price || 0}">＋觀察</button>
+                    <div style="display:flex; gap:4px;">
+                      <button type="button" class="btn btn-ghost btn-sm" data-us-inspect="${s.code}">體質</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-us-watch="${s.code}" data-us-price="${s.price || 0}">＋觀察</button>
+                    </div>
                   </td>
                 </tr>
               `).join('')}
-              ${visibleItems.length === 0 ? `<tr><td colspan="12" class="text-muted" style="text-align:center; padding:22px;">目前條件下無符合資格的美股，建議放寬產業或關閉 Step 3 嚴格模式</td></tr>` : ''}
+              ${visibleItems.length === 0 ? `<tr><td colspan="12" class="text-muted" style="text-align:center; padding:22px;">目前條件下無符合資格的美股，建議放寬產業或關閉嚴格篩選</td></tr>` : ''}
             </tbody>
           </table>
         </div>
@@ -1022,25 +1221,26 @@ export class GoodStockUI {
             <details class="m-stock-card">
               <summary>
                 <div class="m-stock-row1">
-                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                  <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
                     <span class="font-mono" style="font-weight:700; font-size:14px; color:var(--accent-blue);">${s.code}</span>
-                    <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:10px;">${s.sop.actionTag.label}</span>
+                    <span class="pill ${toneToPill(s.sop.healthMeta.tone)}" style="font-size:9.5px;">${s.sop.healthMeta.label}</span>
+                    <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:9.5px;">${s.sop.actionTag.label}</span>
                   </div>
                   <span class="pill ${s.sop.totalScore >= 75 ? 'pill-emerald' : ''}" style="font-weight:800;">${fmtFixed(s.sop.totalScore, 1)} 分</span>
                 </div>
                 <div class="m-stock-row2">
-                  <span class="font-mono">$${fmtFixed(s.price, 2)} · RS <b>${s.rsRating ?? '—'}</b> · 50MA ${fmtSignedPct(s.distMa50Pct, 1)}</span>
-                  <span class="font-mono">營收 ${fmtSignedPct(s.revenueGrowthPct, 0)}</span>
+                  <span class="font-mono">體質 <b>${fmtFixed(s.sop.avgScore, 1)}</b>/5 · RS <b>${s.rsRating ?? '—'}</b> · 50MA ${fmtSignedPct(s.distMa50Pct, 1)}</span>
+                  <span class="font-mono">$${fmtFixed(s.price, 2)}</span>
                 </div>
               </summary>
               <div class="m-stock-detail">
                 <div style="grid-column:span 2; font-size:12px;">${s.name}（${s.sector}）— ${s.sop.summaryReason}</div>
-                <div><span class="text-muted">EPS YoY：</span><b class="font-mono">${fmtSignedPct(s.earningsGrowthPct, 1)}</b></div>
+                <div><span class="text-muted">年度變化：</span>${this._renderDeltaBadge(s.sop.deltaYoY, '年 ')}</div>
                 <div><span class="text-muted">Rule of 40：</span><b class="font-mono">${fmtFixed(s.ruleOf40, 1, '%')}</b></div>
                 <div><span class="text-muted">Fwd PE / PEG：</span><b class="font-mono">${fmtFixed(s.forwardPe, 1)} / ${fmtFixed(s.pegRatio, 2)}</b></div>
                 <div><span class="text-muted">下次財報：</span><b class="font-mono">${s.nextEarningsDate || '—'}</b></div>
                 <div style="grid-column:span 2; display:flex; gap:6px; margin-top:4px;">
-                  <a href="https://finance.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="flex:1; text-align:center;">Yahoo 財經</a>
+                  <button type="button" class="btn btn-primary btn-sm" data-us-inspect="${s.code}" style="flex:1;">📊 五維雷達體質</button>
                   <button type="button" class="btn btn-ghost btn-sm" data-us-watch="${s.code}" data-us-price="${s.price || 0}" style="flex:1;">＋加入觀察</button>
                 </div>
               </div>
@@ -2705,8 +2905,9 @@ export class GoodStockUI {
     // US SOP tab controls (isolated from TW)
     container.querySelectorAll('[data-us-style]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.usSopStyle = btn.getAttribute('data-us-style') || 'sepa';
+        this.usSopStyle = btn.getAttribute('data-us-style') || 'compounder';
         this.usSopExpandFocus = false;
+        this.usSopInspectCode = null;
         this.pageLimit.us_sop = 50;
         rerender();
       });
@@ -2716,6 +2917,28 @@ export class GoodStockUI {
       usSectorSel.addEventListener('change', (e) => {
         this.usSopSector = e.target.value || 'ALL';
         this.pageLimit.us_sop = 50;
+        rerender();
+      });
+    }
+    const usHealthSel = container.querySelector('#us-sop-health');
+    if (usHealthSel) {
+      usHealthSel.addEventListener('change', (e) => {
+        this.usSopHealthFilter = e.target.value || 'ALL';
+        this.pageLimit.us_sop = 50;
+        rerender();
+      });
+    }
+    const usImpCheck = container.querySelector('#us-sop-only-improving');
+    if (usImpCheck) {
+      usImpCheck.addEventListener('change', (e) => {
+        this.usSopOnlyImproving = Boolean(e.target.checked);
+        rerender();
+      });
+    }
+    const usRedCheck = container.querySelector('#us-sop-exclude-red');
+    if (usRedCheck) {
+      usRedCheck.addEventListener('change', (e) => {
+        this.usSopExcludeRed = Boolean(e.target.checked);
         rerender();
       });
     }
@@ -2730,6 +2953,20 @@ export class GoodStockUI {
     if (usToggleFocus) {
       usToggleFocus.addEventListener('click', () => {
         this.usSopExpandFocus = !this.usSopExpandFocus;
+        rerender();
+      });
+    }
+    container.querySelectorAll('[data-us-inspect]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.getAttribute('data-us-inspect');
+        this.usSopInspectCode = this.usSopInspectCode === code ? null : code;
+        rerender();
+      });
+    });
+    const usCloseInspect = container.querySelector('#btn-us-close-inspect');
+    if (usCloseInspect) {
+      usCloseInspect.addEventListener('click', () => {
+        this.usSopInspectCode = null;
         rerender();
       });
     }
