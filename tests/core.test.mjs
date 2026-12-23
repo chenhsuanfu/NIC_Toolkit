@@ -1484,11 +1484,15 @@ test('UsGoodStockCore isolates US data, enforces guardrails (50MA + 7d earnings)
     assert.ok(cUs.innerHTML.includes('🟢 順風多頭'));
     assert.ok(cUs.innerHTML.includes('🏆 今日優先行動焦點（共 7 檔，無上限）'));
     assert.ok(cUs.innerHTML.includes('展開全部符合焦點 (共 7 檔)'));
+    assert.ok(cUs.innerHTML.includes('id="us-health-modal-backdrop"'));
+    assert.ok(cUs.innerHTML.includes('下一檔 ▶'));
     assert.ok(cUs.innerHTML.includes('美股五維財報雷達圖'));
     assert.ok(cUs.innerHTML.includes('股息力 (缺)'));
     assert.ok(cUs.innerHTML.includes('stroke-dasharray="4 3"'));
     assert.ok(cUs.innerHTML.includes('財報倒數 4 天'));
     assert.ok(cUs.innerHTML.includes('乖離過熱、等回測'));
+    assert.equal(ui.handleEscape(), true);
+    assert.equal(ui.usSopInspectCode, null);
   } finally {
     UsGoodStockCore.clearUniverseIndex();
   }

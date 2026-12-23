@@ -218,6 +218,10 @@ export class GoodStockUI {
   }
 
   handleEscape() {
+    if (this.usSopInspectCode) {
+      this.usSopInspectCode = null;
+      return true;
+    }
     if (this.showMaintenancePanel) {
       this.showMaintenancePanel = false;
       return true;
@@ -825,80 +829,98 @@ export class GoodStockUI {
     `;
   }
 
-  _renderUsHealthDetailCard(stock) {
+  _renderUsHealthDetailCard(stock, navCodes = []) {
     if (!stock) return '';
     const fh = stock.finHealth || {};
     const hm = stock.sop.healthMeta || HEALTH_META.GRAY;
     const toneCls = hm.tone === 'emerald' ? 'pill-emerald' : hm.tone === 'rose' ? 'pill-rose' : hm.tone === 'amber' ? 'pill-amber' : '';
     const history = Array.isArray(fh.yearlyHistory) ? fh.yearlyHistory : [];
 
-    return `
-      <div class="card" style="margin-bottom:14px; border:1px solid var(--accent-blue);">
-        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
-          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <span class="font-mono" style="font-size:17px; font-weight:800; color:var(--accent-blue);">${stock.code}</span>
-            <span style="font-weight:700;">${stock.name}</span>
-            <span class="pill ${toneCls}">${hm.label}</span>
-            <span class="pill">五維均分 ${fmtFixed(stock.sop.avgScore, 2)} / 5.0</span>
-            ${this._renderDeltaBadge(stock.sop.deltaYoY, '年 ')}
-          </div>
-          <div style="display:flex; gap:6px;">
-            <a href="https://finance.yahoo.com/quote/${encodeURIComponent(stock.code)}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">Yahoo 財經</a>
-            <button type="button" class="btn btn-ghost btn-sm" id="btn-us-close-inspect">✕ 關閉</button>
-          </div>
-        </div>
+    const idx = navCodes.indexOf(stock.code);
+    const hasNav = idx >= 0 && navCodes.length > 1;
+    const prevCode = hasNav && idx > 0 ? navCodes[idx - 1] : null;
+    const nextCode = hasNav && idx < navCodes.length - 1 ? navCodes[idx + 1] : null;
 
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center;">
-          <div style="display:flex; flex-direction:column; align-items:center;">
-            ${this._renderUsRadarSvg(fh.dims, fh.prevDims)}
-            <div class="text-muted" style="font-size:11px; margin-top:2px;">
-              藍實線：最新年度 (${fh.latestFy || '—'}) ｜ 灰虛線：前一年 ｜ 缺值畫成缺角不補 0
+    return `
+      <div id="us-health-modal-backdrop" style="position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.72); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; padding:14px;">
+        <div class="card" id="us-health-modal-dialog" role="dialog" aria-modal="true" aria-label="${stock.code} 五維體質分析" style="width:100%; max-width:780px; max-height:88vh; overflow-y:auto; margin:0; border:1px solid var(--accent-blue); box-shadow:0 20px 50px rgba(0,0,0,0.5);">
+          <div class="card-header" style="flex-wrap:wrap; gap:8px; position:sticky; top:0; background:var(--bg-card, #0f172a); z-index:2; padding-bottom:10px; border-bottom:1px solid var(--border-color);">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="font-mono" style="font-size:18px; font-weight:800; color:var(--accent-blue);">${stock.code}</span>
+              <span style="font-weight:700;">${stock.name}</span>
+              <span class="pill ${toneCls}">${hm.label}</span>
+              <span class="pill">五維均分 ${fmtFixed(stock.sop.avgScore, 2)} / 5.0</span>
+              ${this._renderDeltaBadge(stock.sop.deltaYoY, '年 ')}
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              ${hasNav ? `
+                <button type="button" class="btn btn-ghost btn-sm" data-us-inspect-nav="${prevCode || ''}" ${prevCode ? '' : 'disabled'}>◀ 上一檔</button>
+                <span class="font-mono text-muted" style="font-size:11.5px;">${idx + 1} / ${navCodes.length}</span>
+                <button type="button" class="btn btn-ghost btn-sm" data-us-inspect-nav="${nextCode || ''}" ${nextCode ? '' : 'disabled'}>下一檔 ▶</button>
+              ` : ''}
+              <a href="https://finance.yahoo.com/quote/${encodeURIComponent(stock.code)}" target="_blank" rel="noopener" class="btn btn-ghost btn-sm">Yahoo</a>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-us-close-inspect">✕ 關閉</button>
             </div>
           </div>
-          <div style="display:flex; flex-direction:column; gap:8px; font-size:12.5px;">
-            <div style="padding:8px 10px; border-radius:8px; background:var(--bg-subtle);">
-              <div style="font-weight:700; margin-bottom:3px;">體質變化與股數對照</div>
-              <div>${fh.changeSummary || '—'}</div>
-            </div>
-            ${history.length ? `
-              <div class="table-wrap">
-                <table class="data-table" style="font-size:11.5px;">
-                  <thead>
-                    <tr>
-                      <th>年度</th>
-                      <th>健康色</th>
-                      <th style="text-align:right;">均分</th>
-                      <th style="text-align:right;">獲利</th>
-                      <th style="text-align:right;">成長</th>
-                      <th style="text-align:right;">股息</th>
-                      <th style="text-align:right;">穩健</th>
-                      <th style="text-align:right;">資本</th>
-                      <th style="text-align:right;">總營收YoY</th>
-                      <th style="text-align:right;">股數YoY</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    ${history.map((yr) => {
-                      const yh = HEALTH_META[yr.healthColor] || HEALTH_META.GRAY;
-                      return `
-                        <tr>
-                          <td class="font-mono" style="font-weight:700;">FY${yr.fy}</td>
-                          <td>${yh.label}</td>
-                          <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(yr.avgScore, 2)}</td>
-                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.profitability, 1)}</td>
-                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.growth, 1)}</td>
-                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.dividend, 1)}</td>
-                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.stability, 1)}</td>
-                          <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.capitalAlloc, 1)}</td>
-                          <td class="font-mono ${pctToneClass(yr.revYoYPct)}" style="text-align:right;">${fmtSignedPct(yr.revYoYPct, 1)}</td>
-                          <td class="font-mono" style="text-align:right;">${fmtSignedPct(yr.sharesYoYPct, 1)}</td>
-                        </tr>
-                      `;
-                    }).join('')}
-                  </tbody>
-                </table>
+
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center; padding-top:12px;">
+            <div style="display:flex; flex-direction:column; align-items:center;">
+              ${this._renderUsRadarSvg(fh.dims, fh.prevDims)}
+              <div class="text-muted" style="font-size:11px; margin-top:2px;">
+                藍實線：最新年度 (${fh.latestFy || '—'}) ｜ 灰虛線：前一年 ｜ 缺值畫成缺角不補 0
               </div>
-            ` : `<div class="text-muted" style="font-size:12px;">目前索引為舊版單季格式，請觸發上方「⚡ 觸發美股更新」以寫入近 4 年完整年報歷史。</div>`}
+            </div>
+            <div style="display:flex; flex-direction:column; gap:8px; font-size:12.5px;">
+              <div style="padding:8px 10px; border-radius:8px; background:var(--bg-subtle);">
+                <div style="font-weight:700; margin-bottom:3px;">體質變化與股數對照</div>
+                <div>${fh.changeSummary || '—'}</div>
+              </div>
+              <div style="display:flex; flex-wrap:wrap; gap:6px; font-size:11.5px;">
+                <span class="pill">現價 $${fmtFixed(stock.price, 2)}</span>
+                <span class="pill">RS ${stock.rsRating ?? '—'}</span>
+                <span class="pill">50MA 乖離 ${fmtSignedPct(stock.distMa50Pct, 1)}</span>
+                <span class="pill">Fwd PE ${fmtFixed(stock.forwardPe, 1)}</span>
+              </div>
+              ${history.length ? `
+                <div class="table-wrap">
+                  <table class="data-table" style="font-size:11.5px;">
+                    <thead>
+                      <tr>
+                        <th>年度</th>
+                        <th>健康色</th>
+                        <th style="text-align:right;">均分</th>
+                        <th style="text-align:right;">獲利</th>
+                        <th style="text-align:right;">成長</th>
+                        <th style="text-align:right;">股息</th>
+                        <th style="text-align:right;">穩健</th>
+                        <th style="text-align:right;">資本</th>
+                        <th style="text-align:right;">總營收YoY</th>
+                        <th style="text-align:right;">股數YoY</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${history.map((yr) => {
+                        const yh = HEALTH_META[yr.healthColor] || HEALTH_META.GRAY;
+                        return `
+                          <tr>
+                            <td class="font-mono" style="font-weight:700;">FY${yr.fy}</td>
+                            <td>${yh.label}</td>
+                            <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(yr.avgScore, 2)}</td>
+                            <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.profitability, 1)}</td>
+                            <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.growth, 1)}</td>
+                            <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.dividend, 1)}</td>
+                            <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.stability, 1)}</td>
+                            <td class="font-mono" style="text-align:right;">${fmtFixed(yr.dims?.capitalAlloc, 1)}</td>
+                            <td class="font-mono ${pctToneClass(yr.revYoYPct)}" style="text-align:right;">${fmtSignedPct(yr.revYoYPct, 1)}</td>
+                            <td class="font-mono" style="text-align:right;">${fmtSignedPct(yr.sharesYoYPct, 1)}</td>
+                          </tr>
+                        `;
+                      }).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              ` : `<div class="text-muted" style="font-size:12px;">目前索引為舊版單季格式，請觸發「⚡ 觸發美股更新」以寫入近 4 年完整年報歷史。</div>`}
+            </div>
           </div>
         </div>
       </div>
@@ -1070,7 +1092,7 @@ export class GoodStockUI {
         </div>
       </div>
 
-      ${inspectedStock ? this._renderUsHealthDetailCard(inspectedStock) : ''}
+      ${inspectedStock ? this._renderUsHealthDetailCard(inspectedStock, sortedItems.map((s) => s.code)) : ''}
 
       <!-- Unlimited Actionable Focus Cards -->
       <div class="card" style="margin-bottom:14px;">
@@ -2970,6 +2992,24 @@ export class GoodStockUI {
         rerender();
       });
     }
+    const usModalBackdrop = container.querySelector('#us-health-modal-backdrop');
+    if (usModalBackdrop) {
+      usModalBackdrop.addEventListener('click', (e) => {
+        if (e.target === usModalBackdrop) {
+          this.usSopInspectCode = null;
+          rerender();
+        }
+      });
+    }
+    container.querySelectorAll('[data-us-inspect-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextCode = btn.getAttribute('data-us-inspect-nav');
+        if (nextCode) {
+          this.usSopInspectCode = nextCode;
+          rerender();
+        }
+      });
+    });
     container.querySelectorAll('th[data-us-sort-col]').forEach((th) => {
       th.addEventListener('click', () => {
         const col = th.getAttribute('data-us-sort-col');
