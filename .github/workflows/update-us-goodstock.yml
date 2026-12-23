@@ -31,10 +31,14 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git diff --quiet tools/goodstock/us-universe-index.json; then
+          if [ ! -f tools/goodstock/us-universe-index.json ]; then
+            echo "us-universe-index.json was not generated."
+            exit 1
+          fi
+          git add tools/goodstock/us-universe-index.json
+          if git diff --cached --quiet; then
             echo "No changes in us-universe-index.json."
             exit 0
           fi
-          git add tools/goodstock/us-universe-index.json
           git commit -m "chore(goodstock-us): daily S&P500+NDX100 SOP index update ($(date +'%Y-%m-%d'))"
           git push
