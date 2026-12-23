@@ -627,6 +627,7 @@ test('UX enhancements render contextual controls, sequential prev/next, local-up
   const { GoodStockUI } = await import('../tools/goodstock/ui.js');
   const gs = new GoodStockUI();
   gs._universeTriggered = true;
+  gs.screenerMode = 'six_indicators';
   const mockContainer = () => ({ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] });
   const cGsScreen = mockContainer();
   gs.render(cGsScreen, { stock: { overview: [], watchlist: [] } }, { getState: () => ({ stock: { overview: [], watchlist: [] } }) });
@@ -774,18 +775,16 @@ test('GoodStockCore.rankTopPicks enforces gatekeepers, scores real universe clea
       assert.ok(s.sixEval.prevQuarter.avgScore < 3.0 && s.sixEval.current.avgScore >= 3.0);
     }
 
-    // UI renders Top Picks as default screener tab and wires inflection preset in six_indicators
+    // UI renders SOP Guide as default screener tab (Top Picks tab removed) and wires inflection preset in six_indicators
     const ui = new GoodStockUI();
     ui._universeTriggered = true;
-    assert.equal(ui.screenerMode, 'top_picks');
+    assert.equal(ui.screenerMode, 'sop_guide');
     const mockC = () => ({ innerHTML: '', querySelector: () => null, querySelectorAll: () => [] });
-    const cTop = mockC();
-    ui.render(cTop, state, { getState: () => state });
-    assert.ok(cTop.innerHTML.includes('★ 系統精選排行'));
-    assert.ok(cTop.innerHTML.includes('data-top-style="balanced"'));
-    assert.ok(cTop.innerHTML.includes('data-top-style="growth"'));
-    assert.ok(cTop.innerHTML.includes('data-top-style="value"'));
-    assert.equal(ui.lastScreenerCodes.length, balanced.eligibleCount);
+    const cDefault = mockC();
+    ui.render(cDefault, state, { getState: () => state });
+    assert.ok(cDefault.innerHTML.includes('🎯 四步選股 SOP'));
+    assert.ok(!cDefault.innerHTML.includes('★ 系統精選排行'));
+    assert.ok(!cDefault.innerHTML.includes('data-gs-screen="top_picks"'));
 
     ui.screenerMode = 'six_indicators';
     const cSix = mockC();
@@ -1337,4 +1336,133 @@ test('StockCore.getUnifiedTradeRecords computes strategyStats win rate and PnL b
 test('TwseRadarUI params form uses step="1" for window so default 252 passes HTML5 validation', () => {
   const src = fs.readFileSync(path.join(ROOT, 'tools/twse-radar/ui.js'), 'utf8');
   assert.ok(src.includes('name="window" min="60" max="504" step="1"'), 'window input should allow 252 with step=1');
+});
+
+test('UsGoodStockCore isolates US data, enforces guardrails (50MA + 7d earnings), allows unlimited focus items, and renders UI', async () => {
+  const { UsGoodStockCore } = await import('../tools/goodstock/us-core.js');
+  const { GoodStockUI } = await import('../tools/goodstock/ui.js');
+  const { agentBridge } = await import('../core/agent-bridge.js');
+
+  try {
+    // 1. Empty state: no hardcoded hot-stock fallback
+    UsGoodStockCore.clearUniverseIndex();
+    const emptyRes = UsGoodStockCore.runUsSop({ style: 'sepa' });
+    assert.equal(emptyRes.loaded, false);
+    assert.equal(emptyRes.items.length, 0);
+    assert.equal(emptyRes.focusItems.length, 0);
+
+    const uiEmpty = new GoodStockUI();
+    uiEmpty._universeTriggered = true;
+    uiEmpty._usUniverseTriggered = true;
+    uiEmpty.screenerMode = 'us_sop';
+    const cEmpty = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+    uiEmpty.render(cEmpty, { stock: { overview: [], watchlist: [] } }, { getState: () => ({ stock: { overview: [], watchlist: [] } }) });
+    assert.ok(cEmpty.innerHTML.includes('尚未載入美股獨立索引檔'));
+
+    // 2. Loaded US universe with >5 healthy focus candidates + 1 overextended + 1 earnings-soon + 1 landmine
+    const makeStock = (code, overrides = {}) => ({
+      code,
+      name: `${code} Corp`,
+      sector: 'Technology',
+      industry: 'Software',
+      marketCapB: 120,
+      price: 150,
+      ma50: 142,
+      ma200: 120,
+      distMa50Pct: 5.6,
+      drawdown52wPct: -3.0,
+      aboveMa50: true,
+      aboveMa200: true,
+      maBullishAligned: true,
+      rsRating: 90,
+      revenueGrowthPct: 28,
+      earningsGrowthPct: 35,
+      roePct: 28,
+      operatingMarginPct: 26,
+      fcfMarginPct: 24,
+      ruleOf40: 52,
+      forwardPe: 24,
+      pegRatio: 1.1,
+      debtToEquity: 0.4,
+      nextEarningsDate: '2026-11-15',
+      asOfDate: '2026-10-01',
+      ...overrides
+    });
+
+    const mockIndex = {
+      schemaVersion: '1.0',
+      asOfDate: '2026-10-01',
+      generatedAt: '2026-10-01T21:00:00Z',
+      benchmark: 'SPY',
+      universeSource: 'S&P 500 + Nasdaq 100',
+      marketRegime: {
+        asOfDate: '2026-10-01',
+        status: 'BULL',
+        label: '🟢 順風多頭',
+        advice: 'SPY 與 QQQ 維持多頭排列',
+        spy: { price: 570, aboveMa50: true, aboveMa200: true, distMa50Pct: 2.1 },
+        qqq: { price: 490, aboveMa50: true, aboveMa200: true, distMa50Pct: 3.0 },
+        vix: { price: 15.2, level: 'CALM' },
+        us10y: { yieldPct: 4.05 }
+      },
+      stocks: [
+        makeStock('US01'),
+        makeStock('US02'),
+        makeStock('US03'),
+        makeStock('US04'),
+        makeStock('US05'),
+        makeStock('US06'),
+        makeStock('US07'),
+        makeStock('HOT1', { distMa50Pct: 26.5 }), // Overextended (>20%) -> excluded from focus
+        makeStock('ERN1', { nextEarningsDate: '2026-10-05' }), // 4 days to earnings -> excluded from focus
+        makeStock('BAD1', { marketCapB: 0.8, revenueGrowthPct: -25 }) // Landmine -> fails Step 1
+      ]
+    };
+
+    UsGoodStockCore.setUniverseIndex(mockIndex);
+    const res = UsGoodStockCore.runUsSop({ style: 'sepa' });
+    assert.equal(res.loaded, true);
+    assert.equal(res.funnel.total, 10);
+    assert.equal(res.funnel.step1Safe, 9);
+    // Focus list must NOT cap at 5: all 7 healthy candidates qualify
+    assert.equal(res.focusItems.length, 7);
+    assert.ok(!res.focusItems.some((s) => s.code === 'HOT1'), 'overextended stock must be excluded from focus');
+    assert.ok(!res.focusItems.some((s) => s.code === 'ERN1'), 'earnings-soon stock must be excluded from focus');
+
+    const hotEval = res.items.find((s) => s.code === 'HOT1');
+    assert.equal(hotEval.sop.isOverextended, true);
+    assert.ok(hotEval.sop.actionTag.label.includes('乖離過熱'));
+
+    const ernEval = res.items.find((s) => s.code === 'ERN1');
+    assert.equal(ernEval.sop.isEarningsSoon, true);
+    assert.equal(ernEval.sop.daysToEarnings, 4);
+    assert.ok(ernEval.sop.actionTag.label.includes('財報倒數 4 天'));
+
+    // Rule of 40 style works cleanly
+    const r40 = UsGoodStockCore.runUsSop({ style: 'rule40' });
+    assert.equal(r40.focusItems.length, 7);
+
+    // Agent Bridge headless action works
+    const agentOut = await agentBridge.invoke('goodstock-us', 'runUsSop', { style: 'sepa' });
+    assert.equal(agentOut.ok, true);
+    assert.equal(agentOut.exitCode, 0);
+    assert.equal(agentOut.data.focusCount, 7);
+    assert.equal(agentOut.data.benchmark, 'SPY');
+
+    // UI renders Step 0, unlimited focus expand button (>6), and table
+    const ui = new GoodStockUI();
+    ui._universeTriggered = true;
+    ui._usUniverseTriggered = true;
+    ui.screenerMode = 'us_sop';
+    const cUs = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+    ui.render(cUs, { stock: { overview: [], watchlist: [] } }, { getState: () => ({ stock: { overview: [], watchlist: [] } }) });
+    assert.ok(cUs.innerHTML.includes('Step 0 · 美股大環境確認'));
+    assert.ok(cUs.innerHTML.includes('🟢 順風多頭'));
+    assert.ok(cUs.innerHTML.includes('🏆 今日優先行動焦點（共 7 檔，無上限）'));
+    assert.ok(cUs.innerHTML.includes('展開全部符合焦點 (共 7 檔)'));
+    assert.ok(cUs.innerHTML.includes('財報倒數 4 天'));
+    assert.ok(cUs.innerHTML.includes('乖離過熱、等回測'));
+  } finally {
+    UsGoodStockCore.clearUniverseIndex();
+  }
 });

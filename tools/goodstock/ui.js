@@ -1,5 +1,6 @@
 import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
+import { UsGoodStockCore, US_SOP_STYLES } from './us-core.js';
 
 const isFiniteNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const fmtFixed = (v, d = 2, suffix = '') => (isFiniteNum(v) ? `${Number(v).toFixed(d)}${suffix}` : '—');
@@ -35,7 +36,7 @@ const fmtInt = (n) => {
 export class GoodStockUI {
   constructor() {
     this.mainTab = 'screener'; // 'screener' | 'stock_info' | 'pk'
-    this.screenerMode = 'top_picks'; // 'top_picks' | 'six_indicators' | 'strong' | 'financial' | 'trend' | 'newhigh'
+    this.screenerMode = 'sop_guide'; // 'sop_guide' | 'us_sop' | 'six_indicators' | 'strong' | 'financial' | 'trend' | 'newhigh'
     this.selectedCode = '2330';
     this.infoSection = 'all'; // 'all' | 'report' | 'health' | 'target1y' | 'target3y'
     this.healthTab = 'six'; // 'landmines' | 'six' | 'growth'
@@ -55,7 +56,6 @@ export class GoodStockUI {
 
     // Universal table sort state across all screeners
     this.tableSort = {
-      top_picks: { col: 'totalScore', dir: 'desc' },
       six_indicators: { col: 'marketCap', dir: 'desc' },
       strong: { col: 'gain', dir: 'desc' },
       financial: { col: 'doubleArrow', dir: 'desc' },
@@ -65,7 +65,7 @@ export class GoodStockUI {
 
     // Pagination limit per screener to keep mobile DOM fast & responsive
     this.pageLimit = {
-      top_picks: 20,
+      us_sop: 50,
       six_indicators: 50,
       strong: 50,
       financial: 50,
@@ -73,13 +73,13 @@ export class GoodStockUI {
       newhigh: 50
     };
 
-    this.topPickFilters = {
-      style: 'balanced',
-      scope: 'SYNCED_FIN',
-      industry: 'ALL',
-      minMarketCap: 50,
-      maxLandmines: 1
-    };
+    // Isolated US SOP state (completely separate from TW stock data)
+    this.usSopStyle = 'sepa';
+    this.usSopSector = 'ALL';
+    this.usSopStrictTrend = true;
+    this.usSopExpandFocus = false;
+    this.usSopSort = { col: 'totalScore', dir: 'desc' };
+    this._usUniverseTriggered = false;
 
     this.sixFilters = {
       scope: 'ALL',
@@ -310,6 +310,14 @@ export class GoodStockUI {
         }
       });
     }
+    if (this.screenerMode === 'us_sop' && !this._usUniverseTriggered) {
+      this._usUniverseTriggered = true;
+      UsGoodStockCore.loadUniverseIndex().then((idx) => {
+        if (idx && idx.stocks?.length) {
+          this.render(container, store.getState(), store, showToast);
+        }
+      });
+    }
     const universe = GoodStockCore.getEnrichedUniverse(state);
     const industries = Array.from(new Set(universe.map((s) => s.industry))).filter(Boolean);
 
@@ -377,8 +385,8 @@ export class GoodStockUI {
         <button class="sub-tab ${this.screenerMode === 'sop_guide' ? 'active' : ''}" data-gs-screen="sop_guide">
           🎯 四步選股 SOP
         </button>
-        <button class="sub-tab ${this.screenerMode === 'top_picks' ? 'active' : ''}" data-gs-screen="top_picks">
-          ★ 系統精選排行
+        <button class="sub-tab ${this.screenerMode === 'us_sop' ? 'active' : ''}" data-gs-screen="us_sop">
+          🇺🇸 美股選股 SOP
         </button>
         <button class="sub-tab ${this.screenerMode === 'six_indicators' ? 'active' : ''}" data-gs-screen="six_indicators">
           六大指標選股 (含前月/前季比較)
@@ -398,7 +406,7 @@ export class GoodStockUI {
       </div>
 
       ${this.screenerMode === 'sop_guide' ? this._renderSopGuideScreener(state) : ''}
-      ${this.screenerMode === 'top_picks' ? this._renderTopPicksScreener(state, industries, universe) : ''}
+      ${this.screenerMode === 'us_sop' ? this._renderUsSopScreener(state) : ''}
       ${this.screenerMode === 'six_indicators' ? this._renderSixIndicatorsScreener(state, industries, universe) : ''}
       ${this.screenerMode === 'strong' ? this._renderStrongScreener(state) : ''}
       ${this.screenerMode === 'financial' ? this._renderFinancialScreener(state, industries) : ''}
@@ -442,255 +450,11 @@ export class GoodStockUI {
 
   _renderLoadMoreBar(mode, shown, total) {
     if (shown >= total) return '';
-    const step = mode === 'top_picks' ? 20 : 50;
+    const step = 50;
     return `
       <div style="display:flex; justify-content:center; align-items:center; gap:10px; padding:12px 0 4px;">
         <span class="text-muted" style="font-size:12px;">已顯示 ${shown} / 共 ${total} 檔</span>
         <button class="btn btn-ghost btn-sm" data-gs-load-more="${mode}">顯示更多 (+${step} 檔)</button>
-      </div>
-    `;
-  }
-
-  _renderDimMiniBars(dims) {
-    if (!dims) return '<span class="text-muted">—</span>';
-    const items = [
-      { lbl: '體', val: dims.quality, title: '基本面體質' },
-      { lbl: '動', val: dims.momentum, title: '動能與拐點' },
-      { lbl: '估', val: dims.valuation, title: '估值安全邊際' },
-      { lbl: '質', val: dims.safety, title: '現金流與下檔品質' }
-    ];
-    return `
-      <div style="display:grid; grid-template-columns:repeat(2, minmax(56px, 1fr)); gap:3px 6px; font-size:10.5px;">
-        ${items.map((it) => {
-          const v = Math.round(Number(it.val) || 0);
-          const tone = v >= 75 ? '#10b981' : v >= 55 ? '#f59e0b' : '#94a3b8';
-          return `
-            <div title="${it.title}：${v} 分" style="display:flex; align-items:center; gap:3px;">
-              <span class="text-muted">${it.lbl}</span>
-              <span class="font-mono" style="font-weight:700; min-width:20px; text-align:right; color:${tone};">${v}</span>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    `;
-  }
-
-  _renderTopPicksScreener(state, industries, universe = []) {
-    const f = this.topPickFilters;
-    const rankRes = GoodStockCore.rankTopPicks(state, {
-      style: f.style,
-      scope: f.scope,
-      industry: f.industry,
-      minMarketCap: f.minMarketCap,
-      maxLandmines: f.maxLandmines,
-      limit: 500
-    });
-    const results = this._sortResults('top_picks', rankRes.allItems);
-    this.lastScreenerCodes = results.map((s) => s.code);
-    const limit = this.pageLimit.top_picks || 20;
-    const visible = results.slice(0, limit);
-
-    const styleBtns = [
-      { key: 'balanced', label: '平衡精選 (35/30/25/10)' },
-      { key: 'growth', label: '轉機成長 (25/45/20/10)' },
-      { key: 'value', label: '穩健價值 (35/15/30/20)' }
-    ];
-
-    const tagClass = (tone) => (tone === 'emerald' ? 'pill-emerald' : tone === 'rose' ? 'pill-rose' : '');
-
-    return `
-      <div class="card" style="margin-bottom:14px;">
-        <div class="action-toolbar" style="margin-bottom:10px; flex-wrap:wrap; gap:8px;">
-          <div class="action-toolbar-group" style="flex-wrap:wrap;">
-            ${styleBtns.map((b) => `
-              <button class="btn ${f.style === b.key ? 'btn-primary' : 'btn-ghost'} btn-sm" data-top-style="${b.key}">
-                ${b.label}
-              </button>
-            `).join('')}
-          </div>
-          <div class="text-muted" style="font-size:12px;">
-            ${rankRes.styleDesc}
-          </div>
-        </div>
-
-        <div class="form-grid" style="grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); margin-bottom:10px;">
-          <div class="form-group">
-            <label class="form-label">評比範圍</label>
-            <select class="form-select" id="top-scope">
-              <option value="SYNCED_FIN" ${f.scope === 'SYNCED_FIN' ? 'selected' : ''}>全市場已同步財報 (${rankRes.syncedCount} 檔)</option>
-              <option value="ETF_0050" ${f.scope === 'ETF_0050' ? 'selected' : ''}>0050 台灣50成分股</option>
-              <option value="HOLDINGS" ${f.scope === 'HOLDINGS' ? 'selected' : ''}>我的庫存持股</option>
-              <option value="WATCHLIST" ${f.scope === 'WATCHLIST' ? 'selected' : ''}>我的觀察清單</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">產業別</label>
-            <select class="form-select" id="top-industry">
-              <option value="ALL">全部產業</option>
-              ${industries.map((ind) => `<option value="${ind}" ${f.industry === ind ? 'selected' : ''}>${ind}</option>`).join('')}
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">最低市值門檻</label>
-            <select class="form-select" id="top-min-mcap">
-              <option value="0" ${Number(f.minMarketCap) === 0 ? 'selected' : ''}>不限市值</option>
-              <option value="30" ${Number(f.minMarketCap) === 30 ? 'selected' : ''}>≥ 30 億元</option>
-              <option value="50" ${Number(f.minMarketCap) === 50 ? 'selected' : ''}>≥ 50 億元 (預設)</option>
-              <option value="100" ${Number(f.minMarketCap) === 100 ? 'selected' : ''}>≥ 100 億元</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label">非致命地雷上限</label>
-            <select class="form-select" id="top-max-landmines">
-              <option value="0" ${Number(f.maxLandmines) === 0 ? 'selected' : ''}>0 項 (純淨零雷)</option>
-              <option value="1" ${Number(f.maxLandmines) === 1 ? 'selected' : ''}>≤ 1 項 (預設，致命4雷零容忍)</option>
-            </select>
-          </div>
-        </div>
-
-        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:12px; padding:8px 10px; border-radius:8px; background:var(--bg-elevated, rgba(255,255,255,0.03));">
-          <span class="pill pill-emerald">合格入榜 ${rankRes.eligibleCount} 檔</span>
-          <span class="text-muted">六大底線 ≥ ${rankRes.thresholds.minAvgScore.toFixed(1)} · 致命 4 雷零容忍 · 市場中位 PE ${fmtFixed(rankRes.marketMedianPe, 1)}</span>
-          ${rankRes.usingSeedFallback ? '<span class="pill">載入全市場索引中，暫顯示內建 0050 範本排行</span>' : ''}
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-header" style="flex-wrap:wrap;">
-          <div class="card-title">★ 系統精選排行 — ${rankRes.styleLabel}（共 ${results.length} 檔合格，預設顯示 Top ${Math.min(limit, results.length)}）</div>
-          <div class="text-muted" style="font-size:12px;">
-            點進任一標的健診後，可直接按「◀ 上一檔 / 下一檔 ▶」順著排行巡檢
-          </div>
-        </div>
-
-        <div class="table-wrap desktop-table-only">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th style="width:42px; text-align:center;">#</th>
-                ${this._sortTh('top_picks', 'code', '代號 / 名稱', 'asc', 'left')}
-                <th>策略定位</th>
-                ${this._sortTh('top_picks', 'totalScore', '綜合分', 'desc', 'right')}
-                <th>四維拆解 (體/動/估/質)</th>
-                ${this._sortTh('top_picks', 'avgScore', '六大 (前季)', 'desc', 'right')}
-                ${this._sortTh('top_picks', 'pe', '股價 / PE', 'asc', 'right')}
-                ${this._sortTh('top_picks', 'peg', 'PEG', 'asc', 'right')}
-                ${this._sortTh('top_picks', 'doubleArrow', '雙箭頭', 'desc', 'right')}
-                <th>入選理由與風險提醒</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${visible.map((s) => {
-                const ri = s.rankInfo;
-                const cur = s.sixEval.current;
-                const d = ri.dimensions;
-                const m = ri.metrics;
-                return `
-                  <tr>
-                    <td class="font-mono" style="text-align:center; font-weight:800; color:${ri.rank <= 3 ? 'var(--accent-emerald, #10b981)' : 'var(--text-muted)'};">
-                      ${ri.rank}
-                    </td>
-                    <td>
-                      <div style="display:flex; align-items:center; gap:5px; flex-wrap:wrap;">
-                        <a href="javascript:void(0)" data-open-stock="${s.code}" class="font-mono" style="font-weight:700; color:var(--accent-blue); text-decoration:none;">
-                          ${s.code} ${s.name}
-                        </a>
-                        ${s.isHolding ? '<span class="pill" style="font-size:10px;">庫存</span>' : ''}
-                      </div>
-                      <div class="text-muted" style="font-size:11px;">${s.industry}${s.marketCap ? ` · 市值 ${fmtNum(s.marketCap, 0)}億` : ''}</div>
-                    </td>
-                    <td>
-                      <span class="pill ${tagClass(ri.tag.tone)}" style="font-size:11px; white-space:nowrap;">${ri.tag.label}</span>
-                      ${(() => {
-                        const ta = GoodStockCore.evaluateTradeAction(s);
-                        const cls = ta.tone === 'emerald' ? 'pill-emerald' : ta.tone === 'rose' ? 'pill-rose' : ta.tone === 'amber' ? 'pill-amber' : 'pill-blue';
-                        return `<div style="margin-top:4px;"><span class="pill ${cls}" style="font-size:10px; white-space:nowrap; cursor:help;" title="${ta.summary}">${ta.label}</span></div>`;
-                      })()}
-                    </td>
-                    <td class="font-mono" style="text-align:right;">
-                      <div style="font-size:16px; font-weight:800;" class="${ri.totalScore >= 75 ? 'text-emerald' : ''}">${fmtFixed(ri.totalScore, 1)}</div>
-                      <div class="text-muted" style="font-size:10px;">/ 100</div>
-                    </td>
-                    <td>${this._renderDimMiniBars(d)}</td>
-                    <td class="font-mono" style="text-align:right;">
-                      <div style="font-weight:700;">${fmtFixed(cur.avgScore, 2)} <span class="pill" style="font-size:9.5px;">${cur.grade}</span></div>
-                      <div style="margin-top:2px;">${this._renderDeltaBadge(s.sixEval.deltaQoQ, '季 ')}</div>
-                    </td>
-                    <td class="font-mono" style="text-align:right;">
-                      <div style="font-weight:700;">${fmtNum(s.price, 1)}</div>
-                      <div class="text-muted" style="font-size:11px;">PE ${fmtFixed(m.pe, 1)} / ${fmtFixed(m.peerPe, 1)}</div>
-                      ${this._formatStockFreshnessMini(s)}
-                    </td>
-                    <td class="font-mono ${m.peg <= 1.0 ? 'text-emerald' : ''}" style="text-align:right; font-weight:700;">
-                      ${fmtFixed(m.peg, 2)}
-                    </td>
-                    <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(s.doubleArrow, 1, '%')}</td>
-                    <td style="min-width:210px; max-width:300px; font-size:11.5px; line-height:1.45;">
-                      <div>${ri.reason}</div>
-                      <div style="margin-top:3px; display:flex; gap:4px; flex-wrap:wrap;">
-                        ${ri.risks.length
-                          ? ri.risks.map((rk) => `<span class="pill pill-rose" style="font-size:10px;">⚠ ${rk}</span>`).join('')
-                          : '<span class="pill pill-emerald" style="font-size:10px;">✓ 無明顯警訊</span>'}
-                      </div>
-                    </td>
-                    <td>
-                      <div style="display:flex; gap:4px;">
-                        <button class="btn btn-ghost btn-sm" data-open-stock="${s.code}">健診</button>
-                        <button class="btn btn-ghost btn-sm" data-pk-select="${s.code}">PK</button>
-                      </div>
-                    </td>
-                  </tr>
-                `;
-              }).join('')}
-              ${visible.length === 0 ? `<tr><td colspan="11" class="text-muted" style="text-align:center; padding:22px;">目前條件下無符合資格的個股，建議放寬市值門檻或切換風格</td></tr>` : ''}
-            </tbody>
-          </table>
-        </div>
-
-        <div class="mobile-card-list">
-          ${visible.length ? visible.map((s) => {
-            const ri = s.rankInfo;
-            const cur = s.sixEval.current;
-            const d = ri.dimensions;
-            const m = ri.metrics;
-            return `
-              <details class="m-stock-card">
-                <summary>
-                  <div class="m-stock-row1">
-                    <div style="display:flex; align-items:center; gap:5px; min-width:0; flex-wrap:wrap;">
-                      <span class="pill" style="font-size:10px; font-weight:800;">#${ri.rank}</span>
-                      <span class="font-mono" style="font-weight:700; font-size:14px; color:var(--accent-blue);">${s.code} ${s.name}</span>
-                      <span class="pill ${tagClass(ri.tag.tone)}" style="font-size:9.5px;">${ri.tag.label}</span>
-                    </div>
-                    <span class="pill ${ri.totalScore >= 75 ? 'pill-emerald' : ''}" style="font-weight:800;">${fmtFixed(ri.totalScore, 1)} 分</span>
-                  </div>
-                  <div class="m-stock-row2">
-                    <span class="font-mono" style="font-weight:600;">$${fmtNum(s.price, 1)} <span class="text-muted">PE ${fmtFixed(m.pe, 1)} · PEG ${fmtFixed(m.peg, 2)}</span></span>
-                    <span class="font-mono">六大 <b>${fmtFixed(cur.avgScore, 2)}</b> · 雙箭頭 ${fmtFixed(s.doubleArrow, 1, '%')}</span>
-                  </div>
-                </summary>
-                <div class="m-stock-detail">
-                  <div style="grid-column: span 2; font-size:12px;">${ri.reason}</div>
-                  <div><span class="text-muted">基本面體質：</span><b class="font-mono">${Math.round(d.quality)}</b></div>
-                  <div><span class="text-muted">動能與拐點：</span><b class="font-mono">${Math.round(d.momentum)}</b></div>
-                  <div><span class="text-muted">估值安全：</span><b class="font-mono">${Math.round(d.valuation)}</b></div>
-                  <div><span class="text-muted">品質與下檔：</span><b class="font-mono">${Math.round(d.safety)}</b></div>
-                  <div style="grid-column: span 2; display:flex; gap:4px; flex-wrap:wrap;">
-                    ${ri.risks.length
-                      ? ri.risks.map((rk) => `<span class="pill pill-rose" style="font-size:10.5px;">⚠ ${rk}</span>`).join('')
-                      : '<span class="pill pill-emerald" style="font-size:10.5px;">✓ 無明顯警訊</span>'}
-                  </div>
-                  <div style="grid-column: span 2; display:flex; gap:6px; margin-top:4px;">
-                    <button type="button" class="btn btn-primary btn-sm" data-open-stock="${s.code}" style="flex:1;">詳細健診</button>
-                    <button type="button" class="btn btn-ghost btn-sm" data-pk-select="${s.code}" style="flex:1;">加入 PK</button>
-                  </div>
-                </div>
-              </details>
-            `;
-          }).join('') : `<div class="text-muted" style="text-align:center; padding:18px;">目前條件下無符合資格的個股</div>`}
-        </div>
-        ${this._renderLoadMoreBar('top_picks', visible.length, results.length)}
       </div>
     `;
   }
@@ -949,6 +713,341 @@ export class GoodStockUI {
           }).join('') : `<div class="text-muted" style="text-align:center; padding:18px;">無符合篩選條件的股票</div>`}
         </div>
         ${this._renderLoadMoreBar('six_indicators', visible.length, results.length)}
+      </div>
+    `;
+  }
+
+  _sortUsSopItems(list) {
+    const { col, dir } = this.usSopSort || { col: 'totalScore', dir: 'desc' };
+    const mul = dir === 'asc' ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (col === 'code') return String(a.code || '').localeCompare(String(b.code || '')) * mul;
+      if (col === 'totalScore') return cmpNullableNum(a.sop?.totalScore, b.sop?.totalScore, mul);
+      if (col === 'rsRating') return cmpNullableNum(a.rsRating, b.rsRating, mul);
+      if (col === 'revenueGrowthPct') return cmpNullableNum(a.revenueGrowthPct, b.revenueGrowthPct, mul);
+      if (col === 'earningsGrowthPct') return cmpNullableNum(a.earningsGrowthPct, b.earningsGrowthPct, mul);
+      if (col === 'ruleOf40') return cmpNullableNum(a.ruleOf40, b.ruleOf40, mul);
+      if (col === 'distMa50Pct') return cmpNullableNum(a.distMa50Pct, b.distMa50Pct, mul);
+      if (col === 'forwardPe') return cmpNullableNum(a.forwardPe, b.forwardPe, mul);
+      if (col === 'pegRatio') return cmpNullableNum(a.pegRatio, b.pegRatio, mul);
+      if (col === 'price') return cmpNullableNum(a.price, b.price, mul);
+      return 0;
+    });
+  }
+
+  _usSortTh(col, label, defaultDir = 'desc', align = 'right') {
+    const active = this.usSopSort?.col === col;
+    const arrow = active ? (this.usSopSort.dir === 'asc' ? ' ▲' : ' ▼') : '';
+    return `<th data-us-sort-col="${col}" data-us-sort-def="${defaultDir}" style="text-align:${align}; cursor:pointer; user-select:none; white-space:nowrap;">${label}${arrow}</th>`;
+  }
+
+  _renderUsSopScreener() {
+    const res = UsGoodStockCore.runUsSop({
+      style: this.usSopStyle,
+      sector: this.usSopSector,
+      strictTrend: this.usSopStrictTrend
+    });
+    const meta = res.meta;
+    const regime = res.marketRegime;
+    const sectors = UsGoodStockCore.getSectors();
+
+    const headerBar = `
+      <div class="card" style="margin-bottom:12px; padding:10px 14px;">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12.5px;">
+            <span class="pill pill-blue">🇺🇸 美股獨立資料池</span>
+            <span class="text-muted">來源：${meta.universeSource}</span>
+            <span class="text-muted">·</span>
+            <span class="text-muted">基準日：<strong class="font-mono">${meta.asOfDate || '尚未載入'}</strong></span>
+            <span class="text-muted">·</span>
+            <span class="text-muted">RS 基準：<strong class="font-mono">${meta.benchmark || 'SPY'}</strong></span>
+            ${meta.loaded ? `<span class="pill pill-emerald">共 ${meta.count} 檔</span>` : ''}
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            <a class="btn btn-ghost btn-sm" href="https://github.com/chenhsuanfu/NIC_Toolkit/actions/workflows/update-us-goodstock.yml" target="_blank" rel="noopener">
+              ⚡ 觸發美股更新
+            </a>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-us-reload-index">
+              🔄 重載美股索引
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    if (!res.loaded) {
+      return `
+        ${headerBar}
+        <div class="card" style="text-align:center; padding:32px 20px;">
+          <div style="font-size:18px; font-weight:700; margin-bottom:8px;">尚未載入美股獨立索引檔 (us-universe-index.json)</div>
+          <div class="text-muted" style="font-size:13px; max-width:560px; margin:0 auto 16px; line-height:1.6;">
+            為維持台美股資料隔離且不混入寫死假資料，請先點擊上方「⚡ 觸發美股更新」執行 GitHub Actions，或於本機終端機執行：
+            <div style="margin-top:8px;"><code>python tools/goodstock/fetch_us_stocks.py --headless</code></div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-us-reload-index-empty">🔄 重新檢查美股索引</button>
+        </div>
+      `;
+    }
+
+    const toneToPill = (tone) => (
+      tone === 'emerald' ? 'pill-emerald'
+        : tone === 'rose' ? 'pill-rose'
+          : tone === 'amber' ? 'pill-amber'
+            : tone === 'blue' ? 'pill-blue'
+              : ''
+    );
+
+    const regimeColor = regime?.status === 'BULL'
+      ? 'var(--accent-emerald)'
+      : regime?.status === 'BEAR'
+        ? 'var(--accent-rose)'
+        : 'var(--accent-amber)';
+
+    const sortedItems = this._sortUsSopItems(res.items);
+    const limit = this.pageLimit.us_sop || 50;
+    const visibleItems = sortedItems.slice(0, limit);
+
+    const focusAll = res.focusItems || [];
+    const focusVisible = this.usSopExpandFocus ? focusAll : focusAll.slice(0, 6);
+
+    const styleBtn = (st) => `
+      <button type="button" class="btn ${this.usSopStyle === st.key ? 'btn-primary' : 'btn-ghost'}" data-us-style="${st.key}" style="text-align:left; padding:8px 12px; display:flex; flex-direction:column; gap:2px;">
+        <span style="font-weight:700; font-size:13px;">${st.label}</span>
+        <span style="font-size:11px; opacity:0.8;">${st.desc}</span>
+      </button>
+    `;
+
+    return `
+      ${headerBar}
+
+      <!-- Step 0: US Market Regime Dashboard -->
+      <div class="grid-kpi" style="margin-bottom:14px;">
+        <div class="card" style="border-left:3px solid ${regimeColor};">
+          <div class="kpi-label"><span>Step 0 · 美股大環境確認</span></div>
+          <div class="kpi-value" style="font-size:17px; color:${regimeColor};">${regime?.label || '—'}</div>
+          <div class="kpi-sub">${regime?.advice || '尚無大盤指標資料'}</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>SPY (S&amp;P 500)</span></div>
+          <div class="kpi-value font-mono">$${fmtFixed(regime?.spy?.price, 2)}</div>
+          <div class="kpi-sub">
+            50MA ${regime?.spy?.aboveMa50 ? '<span class="text-emerald">站上</span>' : '<span class="text-rose">跌破</span>'}
+            · 200MA ${regime?.spy?.aboveMa200 ? '<span class="text-emerald">站上</span>' : '<span class="text-rose">跌破</span>'}
+            (${fmtSignedPct(regime?.spy?.distMa50Pct, 1)})
+          </div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>QQQ (Nasdaq 100)</span></div>
+          <div class="kpi-value font-mono">$${fmtFixed(regime?.qqq?.price, 2)}</div>
+          <div class="kpi-sub">
+            50MA ${regime?.qqq?.aboveMa50 ? '<span class="text-emerald">站上</span>' : '<span class="text-rose">跌破</span>'}
+            · 200MA ${regime?.qqq?.aboveMa200 ? '<span class="text-emerald">站上</span>' : '<span class="text-rose">跌破</span>'}
+            (${fmtSignedPct(regime?.qqq?.distMa50Pct, 1)})
+          </div>
+        </div>
+        <div class="card">
+          <div class="kpi-label"><span>VIX 恐慌 / US10Y 殖利率</span></div>
+          <div class="kpi-value font-mono">${fmtFixed(regime?.vix?.price, 1)} <span style="font-size:13px; font-weight:500;">/ ${fmtFixed(regime?.us10y?.yieldPct, 2, '%')}</span></div>
+          <div class="kpi-sub">VIX &lt;20 溫和 · 20-28 警戒 · &gt;28 高恐慌</div>
+        </div>
+      </div>
+
+      <!-- Step 1-4 Funnel & Style Controls -->
+      <div class="card" style="margin-bottom:14px;">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px;">
+          <div style="display:flex; flex-wrap:wrap; gap:8px;">
+            ${Object.values(US_SOP_STYLES).map(styleBtn).join('')}
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+            <select class="form-select" id="us-sop-sector" style="min-width:150px;">
+              <option value="ALL">全部產業 (${res.funnel.total})</option>
+              ${sectors.map((sec) => `<option value="${sec}" ${this.usSopSector === sec ? 'selected' : ''}>${sec}</option>`).join('')}
+            </select>
+            <label style="display:flex; align-items:center; gap:6px; font-size:12.5px; cursor:pointer; padding:6px 10px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
+              <input type="checkbox" id="us-sop-strict-trend" ${this.usSopStrictTrend ? 'checked' : ''} />
+              <span><strong>Step 3 嚴格趨勢：</strong>站上 200MA + 高 RS</span>
+            </label>
+          </div>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:12px; padding:8px 10px; border-radius:8px; background:var(--bg-elevated, rgba(255,255,255,0.03));">
+          <span><strong>漏斗篩選：</strong></span>
+          <span class="pill">母體 ${res.funnel.total}</span>
+          <span class="text-muted">→</span>
+          <span class="pill">Step 1 排雷 ${res.funnel.step1Safe}</span>
+          <span class="text-muted">→</span>
+          <span class="pill">Step 2 基本面 ${res.funnel.step2Fundamental}</span>
+          <span class="text-muted">→</span>
+          <span class="pill pill-blue">Step 3 趨勢+RS ${res.funnel.step3TrendRs}</span>
+          <span class="text-muted">→</span>
+          <span class="pill pill-emerald">🏆 今日可行動焦點 ${res.funnel.focusCount} 檔</span>
+        </div>
+      </div>
+
+      <!-- Unlimited Actionable Focus Cards -->
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">🏆 今日優先行動焦點（共 ${focusAll.length} 檔，無上限）</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">
+              自動剔除「50MA 乖離過熱 (&gt;+15%)」與「7 天內即將公布財報」標的，直接列出當下最安全且動能最強候選。
+            </div>
+          </div>
+          ${focusAll.length > 6 ? `
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-us-toggle-focus">
+              ${this.usSopExpandFocus ? '收合為前 6 檔' : `展開全部符合焦點 (共 ${focusAll.length} 檔)`}
+            </button>
+          ` : ''}
+        </div>
+
+        ${regime?.status === 'BEAR' ? `
+          <div style="margin-bottom:10px; padding:8px 12px; border-radius:8px; border:1px solid var(--accent-rose); background:rgba(244,63,94,0.08); font-size:12.5px;">
+            🔴 <strong>大盤逆風提醒：</strong>目前 Step 0 判定為逆風保守，以下焦點標的建議列入觀察清單，暫緩追高並嚴控部位。
+          </div>
+        ` : ''}
+
+        ${focusVisible.length === 0 ? `
+          <div class="text-muted" style="text-align:center; padding:18px; font-size:13px;">
+            目前風格與產業條件下暫無同時通過排雷、趨勢與乖離防呆的焦點標的，可切換風格或檢視下方完整候選表。
+          </div>
+        ` : `
+          <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:10px;">
+            ${focusVisible.map((s) => `
+              <div style="padding:12px; border-radius:10px; border:1px solid var(--border-color); background:var(--bg-subtle); display:flex; flex-direction:column; gap:6px;">
+                <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:6px;">
+                  <div>
+                    <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                      <a href="https://finance.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener" class="font-mono" style="font-weight:800; font-size:15px; color:var(--accent-blue); text-decoration:none;">
+                        ${s.code}
+                      </a>
+                      <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:10.5px;">${s.sop.actionTag.label}</span>
+                    </div>
+                    <div class="text-muted" style="font-size:11.5px; margin-top:2px;">${s.name} · ${s.sector}</div>
+                  </div>
+                  <div class="font-mono" style="text-align:right;">
+                    <div style="font-size:16px; font-weight:800;" class="${s.sop.totalScore >= 75 ? 'text-emerald' : ''}">${fmtFixed(s.sop.totalScore, 1)}</div>
+                    <div class="text-muted" style="font-size:10px;">綜合分</div>
+                  </div>
+                </div>
+                <div style="font-size:12px; line-height:1.45;">${s.sop.summaryReason}</div>
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:auto; padding-top:4px; border-top:1px dashed var(--border-color); font-size:11.5px;">
+                  <span class="font-mono"><strong>$${fmtFixed(s.price, 2)}</strong> · FwdPE ${fmtFixed(s.forwardPe, 1)}</span>
+                  <button type="button" class="btn btn-ghost btn-sm" data-us-watch="${s.code}" data-us-price="${s.price || 0}" style="padding:2px 8px; font-size:11px;">＋觀察</button>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        `}
+      </div>
+
+      <!-- Full Candidate Table -->
+      <div class="card">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div class="card-title">Step 4 · 美股 SOP 完整候選清單（共 ${sortedItems.length} 檔合格）</div>
+          <div class="text-muted" style="font-size:12px;">
+            點擊表頭可排序 · 乖離率採 (現價 - 50MA) / 50MA · 7 天內財報自動標記警示
+          </div>
+        </div>
+
+        <div class="table-wrap desktop-table-only">
+          <table class="data-table">
+            <thead>
+              <tr>
+                ${this._usSortTh('code', '代號 / 公司', 'asc', 'left')}
+                <th>行動建議</th>
+                ${this._usSortTh('totalScore', '綜合分', 'desc', 'right')}
+                ${this._usSortTh('price', '股價', 'desc', 'right')}
+                ${this._usSortTh('rsRating', 'RS (vs SPY)', 'desc', 'right')}
+                ${this._usSortTh('distMa50Pct', '距 50MA 乖離', 'asc', 'right')}
+                ${this._usSortTh('revenueGrowthPct', '營收 YoY', 'desc', 'right')}
+                ${this._usSortTh('earningsGrowthPct', 'EPS YoY', 'desc', 'right')}
+                ${this._usSortTh('ruleOf40', 'Rule 40', 'desc', 'right')}
+                ${this._usSortTh('forwardPe', 'Fwd PE / PEG', 'asc', 'right')}
+                <th>下次財報</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${visibleItems.map((s) => `
+                <tr>
+                  <td>
+                    <a href="https://finance.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener" class="font-mono" style="font-weight:700; color:var(--accent-blue); text-decoration:none;">
+                      ${s.code}
+                    </a>
+                    <div class="text-muted" style="font-size:11px;">${s.name} · ${s.sector}</div>
+                  </td>
+                  <td>
+                    <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:11px; white-space:nowrap;" title="${s.sop.actionTag.summary}">
+                      ${s.sop.actionTag.label}
+                    </span>
+                  </td>
+                  <td class="font-mono" style="text-align:right; font-weight:800;" class="${s.sop.totalScore >= 75 ? 'text-emerald' : ''}">
+                    ${fmtFixed(s.sop.totalScore, 1)}
+                  </td>
+                  <td class="font-mono" style="text-align:right;">$${fmtFixed(s.price, 2)}</td>
+                  <td class="font-mono" style="text-align:right; font-weight:700;">
+                    <span class="${(s.rsRating || 0) >= 80 ? 'text-emerald' : ''}">${s.rsRating ?? '—'}</span>
+                  </td>
+                  <td class="font-mono" style="text-align:right;">
+                    <span class="${s.sop.isOverextended ? 'text-rose' : s.sop.isHealthyZone ? 'text-emerald' : ''}" style="font-weight:700;">
+                      ${fmtSignedPct(s.distMa50Pct, 1)}
+                    </span>
+                  </td>
+                  <td class="font-mono ${pctToneClass(s.revenueGrowthPct)}" style="text-align:right;">${fmtSignedPct(s.revenueGrowthPct, 1)}</td>
+                  <td class="font-mono ${pctToneClass(s.earningsGrowthPct)}" style="text-align:right;">${fmtSignedPct(s.earningsGrowthPct, 1)}</td>
+                  <td class="font-mono ${(s.ruleOf40 || 0) >= 40 ? 'text-emerald' : ''}" style="text-align:right; font-weight:700;">${fmtFixed(s.ruleOf40, 1, '%')}</td>
+                  <td class="font-mono" style="text-align:right;">
+                    <div>${fmtFixed(s.forwardPe, 1)}</div>
+                    <div class="text-muted" style="font-size:10.5px;">PEG ${fmtFixed(s.pegRatio, 2)}</div>
+                  </td>
+                  <td class="font-mono" style="font-size:11.5px; white-space:nowrap;">
+                    ${s.nextEarningsDate
+                      ? (s.sop.isEarningsSoon
+                        ? `<span class="pill pill-amber">${s.nextEarningsDate}</span>`
+                        : s.nextEarningsDate)
+                      : '<span class="text-muted">—</span>'}
+                  </td>
+                  <td>
+                    <button type="button" class="btn btn-ghost btn-sm" data-us-watch="${s.code}" data-us-price="${s.price || 0}">＋觀察</button>
+                  </td>
+                </tr>
+              `).join('')}
+              ${visibleItems.length === 0 ? `<tr><td colspan="12" class="text-muted" style="text-align:center; padding:22px;">目前條件下無符合資格的美股，建議放寬產業或關閉 Step 3 嚴格模式</td></tr>` : ''}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="mobile-card-list">
+          ${visibleItems.length ? visibleItems.map((s) => `
+            <details class="m-stock-card">
+              <summary>
+                <div class="m-stock-row1">
+                  <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+                    <span class="font-mono" style="font-weight:700; font-size:14px; color:var(--accent-blue);">${s.code}</span>
+                    <span class="pill ${toneToPill(s.sop.actionTag.tone)}" style="font-size:10px;">${s.sop.actionTag.label}</span>
+                  </div>
+                  <span class="pill ${s.sop.totalScore >= 75 ? 'pill-emerald' : ''}" style="font-weight:800;">${fmtFixed(s.sop.totalScore, 1)} 分</span>
+                </div>
+                <div class="m-stock-row2">
+                  <span class="font-mono">$${fmtFixed(s.price, 2)} · RS <b>${s.rsRating ?? '—'}</b> · 50MA ${fmtSignedPct(s.distMa50Pct, 1)}</span>
+                  <span class="font-mono">營收 ${fmtSignedPct(s.revenueGrowthPct, 0)}</span>
+                </div>
+              </summary>
+              <div class="m-stock-detail">
+                <div style="grid-column:span 2; font-size:12px;">${s.name}（${s.sector}）— ${s.sop.summaryReason}</div>
+                <div><span class="text-muted">EPS YoY：</span><b class="font-mono">${fmtSignedPct(s.earningsGrowthPct, 1)}</b></div>
+                <div><span class="text-muted">Rule of 40：</span><b class="font-mono">${fmtFixed(s.ruleOf40, 1, '%')}</b></div>
+                <div><span class="text-muted">Fwd PE / PEG：</span><b class="font-mono">${fmtFixed(s.forwardPe, 1)} / ${fmtFixed(s.pegRatio, 2)}</b></div>
+                <div><span class="text-muted">下次財報：</span><b class="font-mono">${s.nextEarningsDate || '—'}</b></div>
+                <div style="grid-column:span 2; display:flex; gap:6px; margin-top:4px;">
+                  <a href="https://finance.yahoo.com/quote/${encodeURIComponent(s.code)}" target="_blank" rel="noopener" class="btn btn-primary btn-sm" style="flex:1; text-align:center;">Yahoo 財經</a>
+                  <button type="button" class="btn btn-ghost btn-sm" data-us-watch="${s.code}" data-us-price="${s.price || 0}" style="flex:1;">＋加入觀察</button>
+                </div>
+              </div>
+            </details>
+          `).join('') : `<div class="text-muted" style="text-align:center; padding:18px;">目前條件下無符合資格的美股</div>`}
+        </div>
+        ${this._renderLoadMoreBar('us_sop', visibleItems.length, sortedItems.length)}
       </div>
     `;
   }
@@ -2434,21 +2533,8 @@ export class GoodStockUI {
       btn.addEventListener('click', () => {
         const mode = btn.getAttribute('data-gs-load-more');
         if (mode) {
-          const step = mode === 'top_picks' ? 20 : 50;
+          const step = 50;
           this.pageLimit[mode] = (this.pageLimit[mode] || step) + step;
-          rerender();
-        }
-      });
-    });
-
-    // Top Picks style switcher
-    container.querySelectorAll('[data-top-style]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const style = btn.getAttribute('data-top-style');
-        if (style) {
-          this.topPickFilters.style = style;
-          this.pageLimit.top_picks = 20;
-          this.tableSort.top_picks = { col: 'totalScore', dir: 'desc' };
           rerender();
         }
       });
@@ -2579,11 +2665,6 @@ export class GoodStockUI {
       }
     };
 
-    bindSelect('top-scope', this.topPickFilters, 'scope');
-    bindSelect('top-industry', this.topPickFilters, 'industry');
-    bindSelect('top-min-mcap', this.topPickFilters, 'minMarketCap');
-    bindSelect('top-max-landmines', this.topPickFilters, 'maxLandmines');
-
     bindSelect('six-scope', this.sixFilters, 'scope', 'six');
     bindSelect('six-industry', this.sixFilters, 'industry', 'six');
     bindSelect('six-min-avg', this.sixFilters, 'minAvgScore', 'six');
@@ -2618,6 +2699,80 @@ export class GoodStockUI {
       btn.addEventListener('click', () => {
         this.sopStyle = btn.getAttribute('data-sop-style') || 'golden';
         rerender();
+      });
+    });
+
+    // US SOP tab controls (isolated from TW)
+    container.querySelectorAll('[data-us-style]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.usSopStyle = btn.getAttribute('data-us-style') || 'sepa';
+        this.usSopExpandFocus = false;
+        this.pageLimit.us_sop = 50;
+        rerender();
+      });
+    });
+    const usSectorSel = container.querySelector('#us-sop-sector');
+    if (usSectorSel) {
+      usSectorSel.addEventListener('change', (e) => {
+        this.usSopSector = e.target.value || 'ALL';
+        this.pageLimit.us_sop = 50;
+        rerender();
+      });
+    }
+    const usStrictCheck = container.querySelector('#us-sop-strict-trend');
+    if (usStrictCheck) {
+      usStrictCheck.addEventListener('change', (e) => {
+        this.usSopStrictTrend = Boolean(e.target.checked);
+        rerender();
+      });
+    }
+    const usToggleFocus = container.querySelector('#btn-us-toggle-focus');
+    if (usToggleFocus) {
+      usToggleFocus.addEventListener('click', () => {
+        this.usSopExpandFocus = !this.usSopExpandFocus;
+        rerender();
+      });
+    }
+    container.querySelectorAll('th[data-us-sort-col]').forEach((th) => {
+      th.addEventListener('click', () => {
+        const col = th.getAttribute('data-us-sort-col');
+        const def = th.getAttribute('data-us-sort-def') || 'desc';
+        if (this.usSopSort?.col === col) {
+          this.usSopSort.dir = this.usSopSort.dir === 'asc' ? 'desc' : 'asc';
+        } else {
+          this.usSopSort = { col, dir: def };
+        }
+        rerender();
+      });
+    });
+    const bindUsReload = (id) => {
+      const btn = container.querySelector(`#${id}`);
+      if (btn) {
+        btn.addEventListener('click', async () => {
+          btn.disabled = true;
+          const idx = await UsGoodStockCore.loadUniverseIndex({ force: true });
+          if (showToast) {
+            showToast(idx ? `✅ 已重載美股索引（${idx.stocks.length} 檔，基準日 ${idx.asOfDate}）` : '⚠️ 尚未找到 us-universe-index.json，請先執行抓取腳本');
+          }
+          rerender();
+        });
+      }
+    };
+    bindUsReload('btn-us-reload-index');
+    bindUsReload('btn-us-reload-index-empty');
+    container.querySelectorAll('[data-us-watch]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.getAttribute('data-us-watch');
+        const price = Number(btn.getAttribute('data-us-price') || 0);
+        if (!code || !store || typeof store.mutate !== 'function') return;
+        const sym = String(code).toUpperCase();
+        store.mutate('stock.upsertWatchlist', { '代號': sym, '市場': 'US', '公允價格': price }, (s) => {
+          if (!Array.isArray(s.stock.watchlist)) s.stock.watchlist = [];
+          const hit = s.stock.watchlist.find((w) => String(w['代號'] || '').toUpperCase() === sym);
+          if (hit) hit['公允價格'] = String(price);
+          else s.stock.watchlist.push({ '代號': sym, '市場': 'US', '公允價格': String(price) });
+        });
+        if (showToast) showToast(`✅ 已將美股 ${sym} 加入觀察清單`);
       });
     });
     const sopMomCheck = container.querySelector('#sop-req-momentum');

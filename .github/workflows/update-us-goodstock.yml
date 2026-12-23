@@ -1,0 +1,40 @@
+name: Update GoodStock US Universe (S&P 500 + Nasdaq 100)
+
+on:
+  schedule:
+    # Tue-Sat 01:30 UTC (09:30 Asia/Taipei, after US market close settlement)
+    - cron: '30 1 * * 2-6'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-us-universe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install --no-cache-dir requests yfinance
+
+      - name: Fetch S&P 500 + Nasdaq 100 prices, RS, fundamentals & market regime
+        run: python tools/goodstock/fetch_us_stocks.py --headless --json
+
+      - name: Commit and push updated us-universe-index.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet tools/goodstock/us-universe-index.json; then
+            echo "No changes in us-universe-index.json."
+            exit 0
+          fi
+          git add tools/goodstock/us-universe-index.json
+          git commit -m "chore(goodstock-us): daily S&P500+NDX100 SOP index update ($(date +'%Y-%m-%d'))"
+          git push

@@ -1,7 +1,7 @@
 // Single source of truth for App Version and PWA Core Assets
 // Shared by index.html (<script src="./core/app-meta.js">) and sw.js (importScripts('./core/app-meta.js'))
 self.NIC_APP_META = {
-  version: 'v62',
+  version: 'v63',
   coreAssets: [
     './core/app-meta.js',
     './assets/css/main.css',
@@ -16,6 +16,7 @@ self.NIC_APP_META = {
     './tools/stock-tracker/ui.js',
     './tools/goodstock/data.js',
     './tools/goodstock/core.js',
+    './tools/goodstock/us-core.js',
     './tools/goodstock/ui.js',
     './tools/twse-radar/core.js',
     './tools/twse-radar/ui.js',
