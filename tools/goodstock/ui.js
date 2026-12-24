@@ -767,9 +767,9 @@ export class GoodStockUI {
       { key: 'stability', label: '財務穩健' },
       { key: 'capitalAlloc', label: '資本配置' }
     ];
-    const cx = 130;
-    const cy = 115;
-    const maxR = 76;
+    const cx = 155;
+    const cy = 122;
+    const maxR = 72;
     const pt = (idx, val) => {
       const ang = -Math.PI / 2 + (idx * 2 * Math.PI) / 5;
       const r = (Math.max(0, Math.min(5, val)) / 5) * maxR;
@@ -783,12 +783,13 @@ export class GoodStockUI {
 
     const spokes = axes.map((ax, i) => {
       const [x2, y2] = pt(i, 5);
-      const [lx, ly] = pt(i, 6.2);
+      const labelScale = i === 0 ? 6.25 : (i === 2 || i === 3 ? 6.55 : 6.85);
+      const [lx, ly] = pt(i, labelScale);
       const val = dims?.[ax.key];
       const valTxt = isFiniteNum(val) ? Number(val).toFixed(1) : '缺';
       return `
         <line x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(148,163,184,0.25)" stroke-width="1" />
-        <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" dominant-baseline="middle" fill="currentColor" style="font-size:10.5px; font-weight:600;">${ax.label} (${valTxt})</text>
+        <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle" dominant-baseline="middle" fill="currentColor" style="font-size:11px; font-weight:600;">${ax.label} (${valTxt})</text>
       `;
     }).join('');
 
@@ -823,7 +824,7 @@ export class GoodStockUI {
     };
 
     return `
-      <svg viewBox="0 0 260 230" width="240" height="212" style="max-width:100%; overflow:visible;" aria-label="美股五維財報雷達圖">
+      <svg viewBox="0 0 310 245" width="290" height="230" style="max-width:100%; overflow:visible;" aria-label="美股五維財報雷達圖">
         ${rings}
         ${spokes}
         ${buildSeries(prevDims, 'rgba(148,163,184,0.85)', 'rgba(148,163,184,0.08)', true)}
@@ -853,9 +854,9 @@ export class GoodStockUI {
     })() : '';
 
     return `
-      <div id="us-health-modal-backdrop" style="position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.72); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; padding:14px;">
-        <div class="card" id="us-health-modal-dialog" role="dialog" aria-modal="true" aria-label="${stock.code} 五維體質分析" style="width:100%; max-width:780px; max-height:88vh; overflow-y:auto; margin:0; border:1px solid var(--accent-blue); box-shadow:0 20px 50px rgba(0,0,0,0.5);">
-          <div class="card-header" style="flex-wrap:wrap; gap:8px; position:sticky; top:0; background:var(--bg-card, #0f172a); z-index:2; padding-bottom:10px; border-bottom:1px solid var(--border-color);">
+      <div id="us-health-modal-backdrop" style="position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.78); display:flex; align-items:flex-start; justify-content:center; padding:calc(64px + env(safe-area-inset-top, 0px)) 12px calc(18px + env(safe-area-inset-bottom, 0px)) 12px;">
+        <div class="card" id="us-health-modal-dialog" role="dialog" aria-modal="true" aria-label="${stock.code} 五維體質分析" style="width:100%; max-width:780px; max-height:calc(100dvh - 88px - env(safe-area-inset-top, 0px)); display:flex; flex-direction:column; overflow:hidden; margin:0; padding:0; background:var(--bg-card, #161f33); border:1px solid var(--accent-blue); box-shadow:0 20px 50px rgba(0,0,0,0.55);">
+          <div class="card-header" style="flex-shrink:0; flex-wrap:wrap; gap:8px; margin:0; padding:12px 14px; background:var(--bg-card, #161f33); border-bottom:1px solid var(--border-color);">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <span class="font-mono" style="font-size:18px; font-weight:800; color:var(--accent-blue);">${stock.code}</span>
               <span style="font-weight:700;">${stock.name}</span>
@@ -874,8 +875,9 @@ export class GoodStockUI {
             </div>
           </div>
 
+          <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
           ${prov ? `
-            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-top:10px; padding:7px 10px; border-radius:8px; background:var(--bg-subtle); font-size:11.5px;">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-bottom:10px; padding:7px 10px; border-radius:8px; background:var(--bg-subtle); font-size:11.5px;">
               <span class="pill ${provPill}" style="font-size:11px;">${prov.qualityLabel}</span>
               <span class="text-muted">來源：<strong>${prov.sourceLabel}</strong></span>
               <span class="text-muted">· 收盤基準日：<strong class="font-mono">${prov.asOfDate}</strong></span>
@@ -941,6 +943,7 @@ export class GoodStockUI {
                 </div>
               ` : `<div class="text-muted" style="font-size:12px;">目前索引為舊版單季格式，請觸發「⚡ 觸發美股更新」以寫入近 4 年完整年報歷史。</div>`}
             </div>
+          </div>
           </div>
         </div>
       </div>
