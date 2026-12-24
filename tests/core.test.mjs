@@ -1484,13 +1484,48 @@ test('UsGoodStockCore isolates US data, enforces guardrails (50MA + 7d earnings)
     assert.ok(cUs.innerHTML.includes('🟢 順風多頭'));
     assert.ok(cUs.innerHTML.includes('🏆 今日優先行動焦點（共 7 檔，無上限）'));
     assert.ok(cUs.innerHTML.includes('展開全部符合焦點 (共 7 檔)'));
+    assert.ok(cUs.innerHTML.includes('id="us-sop-ticker-search"'));
     assert.ok(cUs.innerHTML.includes('id="us-health-modal-backdrop"'));
     assert.ok(cUs.innerHTML.includes('下一檔 ▶'));
     assert.ok(cUs.innerHTML.includes('美股五維財報雷達圖'));
     assert.ok(cUs.innerHTML.includes('股息力 (缺)'));
     assert.ok(cUs.innerHTML.includes('stroke-dasharray="4 3"'));
+    assert.ok(cUs.innerHTML.includes('完整年報三表'));
+    assert.ok(cUs.innerHTML.includes('收盤基準日'));
     assert.ok(cUs.innerHTML.includes('財報倒數 4 天'));
     assert.ok(cUs.innerHTML.includes('乖離過熱、等回測'));
+
+    // Direct lookup works for RED-light filtered-out stocks AND off-index live cached stocks with explicit provenance
+    const redFound = UsGoodStockCore.getEvaluatedStockByCode('RED1', 'compounder');
+    assert.ok(redFound, 'should allow inspecting filtered-out RED stock directly');
+    assert.equal(redFound.sop.healthColor, 'RED');
+
+    UsGoodStockCore.cacheLiveStock({
+      code: 'RKLB',
+      name: 'Rocket Lab USA',
+      sector: 'Industrials',
+      asOfDate: '2026-12-23',
+      fetchedAt: '2026-12-24T00:05:00Z',
+      dataSource: 'yahoo-live-gas',
+      dataQuality: 'TTM_ONLY',
+      dataQualityLabel: '🟡 Yahoo 即時抓取 · 僅最新季報/TTM 估算（冷門股未含 4 年年報歷史）',
+      price: 28.5,
+      ma50: 24.0,
+      ma200: 15.0,
+      distMa50Pct: 18.75,
+      aboveMa50: true,
+      aboveMa200: true,
+      maBullishAligned: true,
+      revenueGrowthPct: 55
+    });
+    ui.usSopInspectCode = 'RKLB';
+    const cLive = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
+    ui.render(cLive, { stock: { overview: [], watchlist: [] } }, { getState: () => ({ stock: { overview: [], watchlist: [] } }) });
+    assert.ok(cLive.innerHTML.includes('RKLB'));
+    assert.ok(cLive.innerHTML.includes('Yahoo 即時代理'));
+    assert.ok(cLive.innerHTML.includes('2026-12-23'));
+    assert.ok(cLive.innerHTML.includes('冷門股未含 4 年年報歷史'));
+
     assert.equal(ui.handleEscape(), true);
     assert.equal(ui.usSopInspectCode, null);
   } finally {

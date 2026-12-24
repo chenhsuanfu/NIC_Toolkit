@@ -177,6 +177,13 @@ function doPost(e) {
       });
     }
 
+    if (body.action === 'fetchUsStockHealth') {
+      const rawSym = String(body.symbol || '').trim();
+      if (!rawSym) throw new Error('Missing symbol for fetchUsStockHealth');
+      const result = fetchUsStockHealth_(rawSym, Boolean(body.refresh));
+      return jsonResponse_({ ok: true, data: result });
+    }
+
     if (body.action !== 'batchMutate' || !Array.isArray(body.mutations)) {
       throw new Error('Invalid action or mutations array');
     }
@@ -786,4 +793,199 @@ function fetchYahooChartSeries_(symbol, range) {
     out.push({ date: yyyy + '-' + mm + '-' + dd, close: Number(c.toFixed(2)) });
   }
   return out;
+}
+
+/**
+ * Pure proxy (no Sheet access): fetch any US stock's 1Y price technicals + Yahoo Finance fundamentals/annuals
+ * with honest dataQuality / asOfDate / fetchedAt annotations and 6h script cache.
+ */
+function fetchUsStockHealth_(rawSymbol, forceRefresh) {
+  var sym = String(rawSymbol || '').trim().toUpperCase().replace(/[^A-Z0-9.\-]/g, '').replace(/\./g, '-');
+  if (!sym) throw new Error('無效的美股代號');
+
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'US_HEALTH_V1_' + sym;
+  if (!forceRefresh) {
+    try {
+      var cached = cache.get(cacheKey);
+      if (cached) {
+        var parsedCache = JSON.parse(cached);
+        parsedCache.fromCache = true;
+        return parsedCache;
+      }
+    } catch (_) {}
+  }
+
+  // 1. Fetch 1Y daily chart (adjusted close)
+  var chartUrl = 'https://query1.finance.yahoo.com/v8/finance/chart/' +
+    encodeURIComponent(sym) + '?range=1y&interval=1d';
+  var chartResp = UrlFetchApp.fetch(chartUrl, {
+    muteHttpExceptions: true,
+    headers: { 'User-Agent': 'Mozilla/5.0' }
+  });
+  if (chartResp.getResponseCode() !== 200) {
+    throw new Error('查無美股代號 ' + sym + '（Yahoo HTTP ' + chartResp.getResponseCode() + '）');
+  }
+  var chartJson = JSON.parse(chartResp.getContentText());
+  var res0 = chartJson && chartJson.chart && chartJson.chart.result && chartJson.chart.result[0];
+  if (!res0 || !Array.isArray(res0.timestamp) || res0.timestamp.length === 0) {
+    throw new Error('查無美股代號 ' + sym + ' 的歷史價量資料');
+  }
+
+  var meta = res0.meta || {};
+  var tsArr = res0.timestamp;
+  var adjArr = (res0.indicators && res0.indicators.adjclose && res0.indicators.adjclose[0] && res0.indicators.adjclose[0].adjclose) || null;
+  var rawCloseArr = (res0.indicators && res0.indicators.quote && res0.indicators.quote[0] && res0.indicators.quote[0].close) || [];
+  var series = [];
+  for (var i = 0; i < tsArr.length; i++) {
+    var c = Number(adjArr && adjArr[i] != null ? adjArr[i] : rawCloseArr[i]);
+    if (!isFinite(c) || c <= 0) continue;
+    var dt = new Date(tsArr[i] * 1000);
+    var dStr = dt.getUTCFullYear() + '-' + String(dt.getUTCMonth() + 1).padStart(2, '0') + '-' + String(dt.getUTCDate()).padStart(2, '0');
+    series.push({ date: dStr, close: c });
+  }
+  if (!series.length) throw new Error('美股 ' + sym + ' 無有效收盤價資料');
+
+  var n = series.length;
+  var last = series[n - 1];
+  var price = Number(last.close.toFixed(2));
+  var sumLast = function (k) {
+    if (n < k) return null;
+    var s = 0;
+    for (var j = n - k; j < n; j++) s += series[j].close;
+    return s / k;
+  };
+  var ma50 = sumLast(50);
+  var ma200 = sumLast(200);
+  var distMa50 = ma50 ? Number((((price - ma50) / ma50) * 100).toFixed(2)) : null;
+  var distMa200 = ma200 ? Number((((price - ma200) / ma200) * 100).toFixed(2)) : null;
+  var high52w = 0;
+  for (var h = Math.max(0, n - 252); h < n; h++) {
+    if (series[h].close > high52w) high52w = series[h].close;
+  }
+  var dd52 = high52w > 0 ? Number((((price - high52w) / high52w) * 100).toFixed(2)) : null;
+  var ret3m = n >= 64 ? Number((((price / series[n - 64].close) - 1) * 100).toFixed(2)) : null;
+  var ret6m = n >= 127 ? Number((((price / series[n - 127].close) - 1) * 100).toFixed(2)) : null;
+
+  var stockObj = {
+    code: sym,
+    name: String(meta.shortName || meta.longName || sym),
+    sector: 'Unknown',
+    industry: 'Unknown',
+    asOfDate: last.date,
+    fetchedAt: new Date().toISOString(),
+    dataSource: 'yahoo-live-gas',
+    dataQuality: 'PRICE_ONLY',
+    dataQualityLabel: '⚠️ Yahoo 即時抓取 · 僅價量均線（財報欄位暫時受限）',
+    fromCache: false,
+    price: price,
+    ma50: ma50 ? Number(ma50.toFixed(2)) : null,
+    ma200: ma200 ? Number(ma200.toFixed(2)) : null,
+    distMa50Pct: distMa50,
+    distMa200Pct: distMa200,
+    high52w: high52w ? Number(high52w.toFixed(2)) : null,
+    drawdown52wPct: dd52,
+    ret3mPct: ret3m,
+    ret6mPct: ret6m,
+    aboveMa50: Boolean(ma50 && price > ma50),
+    aboveMa200: Boolean(ma200 && price > ma200),
+    maBullishAligned: Boolean(ma50 && ma200 && price > ma50 && ma50 > ma200),
+    rsRating: null
+  };
+
+  // 2. Try Yahoo Finance quoteSummary (with cookie + crumb) for fundamentals & annual statements
+  try {
+    var qs = fetchYahooQuoteSummary_(sym);
+    if (qs) {
+      var rawVal = function (o, k) {
+        if (!o || o[k] == null) return null;
+        var v = (typeof o[k] === 'object' && o[k].raw !== undefined) ? o[k].raw : o[k];
+        var num = Number(v);
+        return isFinite(num) ? num : null;
+      };
+      var prof = qs.summaryProfile || {};
+      var fd = qs.financialData || {};
+      var ks = qs.defaultKeyStatistics || {};
+      var pr = qs.price || {};
+      var cal = qs.calendarEvents || {};
+
+      if (pr.shortName || pr.longName) stockObj.name = String(pr.shortName || pr.longName);
+      if (prof.sector) stockObj.sector = String(prof.sector);
+      if (prof.industry) stockObj.industry = String(prof.industry);
+
+      var mcap = rawVal(pr, 'marketCap');
+      var rev = rawVal(fd, 'totalRevenue');
+      var fcf = rawVal(fd, 'freeCashflow');
+      var revG = rawVal(fd, 'revenueGrowth');
+      var epsG = rawVal(fd, 'earningsGrowth');
+      var roe = rawVal(fd, 'returnOnEquity');
+      var opM = rawVal(fd, 'operatingMargins');
+      var d2eRaw = rawVal(fd, 'debtToEquity');
+      var fwdPe = rawVal(ks, 'forwardPE');
+      var peg = rawVal(ks, 'pegRatio');
+
+      stockObj.marketCapB = mcap != null ? Number((mcap / 1e9).toFixed(2)) : null;
+      stockObj.revenueGrowthPct = revG != null ? Number((revG * 100).toFixed(2)) : null;
+      stockObj.earningsGrowthPct = epsG != null ? Number((epsG * 100).toFixed(2)) : null;
+      stockObj.roePct = roe != null ? Number((roe * 100).toFixed(2)) : null;
+      stockObj.operatingMarginPct = opM != null ? Number((opM * 100).toFixed(2)) : null;
+      stockObj.fcfMarginPct = (fcf != null && rev && rev > 0) ? Number(((fcf / rev) * 100).toFixed(2)) : null;
+      stockObj.ruleOf40 = (stockObj.revenueGrowthPct != null && stockObj.fcfMarginPct != null)
+        ? Number((stockObj.revenueGrowthPct + stockObj.fcfMarginPct).toFixed(2)) : null;
+      stockObj.forwardPe = fwdPe != null ? Number(fwdPe.toFixed(2)) : null;
+      stockObj.pegRatio = peg != null ? Number(peg.toFixed(2)) : null;
+      stockObj.debtToEquity = d2eRaw != null ? Number((d2eRaw / 100).toFixed(2)) : null;
+
+      if (cal.earnings && Array.isArray(cal.earnings.earningsDate) && cal.earnings.earningsDate[0]) {
+        var edRaw = rawVal(cal.earnings.earningsDate[0], 'raw') || Number(cal.earnings.earningsDate[0].raw);
+        if (isFinite(edRaw) && edRaw > 1e9) {
+          var edt = new Date(edRaw * 1000);
+          stockObj.nextEarningsDate = edt.getUTCFullYear() + '-' + String(edt.getUTCMonth() + 1).padStart(2, '0') + '-' + String(edt.getUTCDate()).padStart(2, '0');
+        }
+      }
+
+      var hasTtm = stockObj.revenueGrowthPct != null || stockObj.operatingMarginPct != null || stockObj.fcfMarginPct != null;
+      if (hasTtm) {
+        stockObj.dataQuality = 'TTM_ONLY';
+        stockObj.dataQualityLabel = '🟡 Yahoo 即時抓取 · 僅最新季報/TTM 估算（冷門股未含 4 年年報歷史）';
+      }
+    }
+  } catch (_) {}
+
+  try {
+    cache.put(cacheKey, JSON.stringify(stockObj), 21600);
+  } catch (_) {}
+  return stockObj;
+}
+
+function fetchYahooQuoteSummary_(sym) {
+  // Fetch cookie + crumb for Yahoo Finance v10 quoteSummary
+  var cookieResp = UrlFetchApp.fetch('https://fc.yahoo.com', {
+    muteHttpExceptions: true,
+    followRedirects: false,
+    headers: { 'User-Agent': 'Mozilla/5.0' }
+  });
+  var headers = cookieResp.getAllHeaders ? cookieResp.getAllHeaders() : cookieResp.getHeaders();
+  var setCookie = headers && (headers['Set-Cookie'] || headers['set-cookie']);
+  var cookieStr = Array.isArray(setCookie) ? setCookie.map(function (c) { return String(c).split(';')[0]; }).join('; ') : (setCookie ? String(setCookie).split(';')[0] : '');
+  if (!cookieStr) return null;
+
+  var crumbResp = UrlFetchApp.fetch('https://query2.finance.yahoo.com/v1/test/getcrumb', {
+    muteHttpExceptions: true,
+    headers: { 'User-Agent': 'Mozilla/5.0', 'Cookie': cookieStr }
+  });
+  if (crumbResp.getResponseCode() !== 200) return null;
+  var crumb = String(crumbResp.getContentText() || '').trim();
+  if (!crumb) return null;
+
+  var modules = 'price,summaryProfile,financialData,defaultKeyStatistics,calendarEvents';
+  var qsUrl = 'https://query2.finance.yahoo.com/v10/finance/quoteSummary/' +
+    encodeURIComponent(sym) + '?modules=' + modules + '&crumb=' + encodeURIComponent(crumb);
+  var qsResp = UrlFetchApp.fetch(qsUrl, {
+    muteHttpExceptions: true,
+    headers: { 'User-Agent': 'Mozilla/5.0', 'Cookie': cookieStr }
+  });
+  if (qsResp.getResponseCode() !== 200) return null;
+  var qsJson = JSON.parse(qsResp.getContentText());
+  return qsJson && qsJson.quoteSummary && qsJson.quoteSummary.result && qsJson.quoteSummary.result[0] || null;
 }

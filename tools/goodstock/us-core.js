@@ -141,6 +141,7 @@ export const UsGoodStockCore = {
   _universeIndex: null,
   _loadingPromise: null,
   _loadError: null,
+  _liveCache: new Map(),
 
   setUniverseIndex(payload) {
     this._universeIndex = payload && Array.isArray(payload.stocks) ? payload : null;
@@ -151,6 +152,94 @@ export const UsGoodStockCore = {
     this._universeIndex = null;
     this._loadingPromise = null;
     this._loadError = null;
+    this._liveCache.clear();
+  },
+
+  cacheLiveStock(stockObj) {
+    if (!stockObj || !stockObj.code) return;
+    const key = String(stockObj.code).trim().toUpperCase();
+    this._liveCache.set(key, stockObj);
+  },
+
+  /**
+   * Lookup any ticker or company name across the entire loaded US universe (500+ stocks) + live session cache.
+   */
+  findStockInUniverse(rawQuery) {
+    const q = String(rawQuery || '').trim();
+    if (!q) return null;
+    const upper = q.toUpperCase().replace(/\./g, '-');
+
+    const stocks = this._universeIndex?.stocks || [];
+    // 1. Exact ticker match in universe
+    const exactUni = stocks.find((s) => String(s.code || '').toUpperCase() === upper);
+    if (exactUni) return exactUni;
+    // 2. Exact ticker match in live session cache
+    if (this._liveCache.has(upper)) return this._liveCache.get(upper);
+    // 3. Company name / ticker prefix match in universe
+    const lower = q.toLowerCase();
+    const partial = stocks.find((s) =>
+      String(s.code || '').toLowerCase() === lower ||
+      String(s.name || '').toLowerCase().includes(lower)
+    );
+    return partial || null;
+  },
+
+  getEvaluatedStockByCode(code, styleKey = 'compounder') {
+    const raw = this.findStockInUniverse(code);
+    if (!raw) return null;
+    const refDate = raw.asOfDate || this._universeIndex?.asOfDate || null;
+    return this.evaluateStock(raw, styleKey, refDate, { excludeRed: false });
+  },
+
+  /**
+   * Build explicit data provenance (source, asOfDate, fetchedAt, accuracy/quality badge)
+   */
+  getDataProvenance(stock) {
+    if (!stock) return null;
+    const isLive = stock.dataSource === 'yahoo-live-gas';
+    const asOfDate = stock.asOfDate || this._universeIndex?.asOfDate || '未知';
+    const fetchedAt = stock.fetchedAt || this._universeIndex?.generatedAt || null;
+    const histLen = Array.isArray(stock.finHealth?.yearlyHistory) ? stock.finHealth.yearlyHistory.length : 0;
+
+    if (isLive) {
+      const q = stock.dataQuality || (histLen > 0 ? 'ANNUAL_4Y' : 'PRICE_ONLY');
+      const tone = q === 'ANNUAL_4Y' ? 'emerald' : (q === 'TTM_ONLY' ? 'amber' : 'rose');
+      const label = stock.dataQualityLabel || (
+        q === 'ANNUAL_4Y' ? `✅ Yahoo 即時抓取 · 完整年報 (${histLen}年)`
+          : q === 'TTM_ONLY' ? '🟡 Yahoo 即時抓取 · 僅最新季報/TTM 估算（無 4 年歷史）'
+            : '⚠️ Yahoo 即時抓取 · 僅價量均線（財報欄位暫時受限）'
+      );
+      return {
+        isLive: true,
+        sourceLabel: stock.fromCache ? 'Yahoo 即時代理 (6h快取)' : 'Yahoo 即時代理 (GAS)',
+        asOfDate,
+        fetchedAt,
+        quality: q,
+        qualityLabel: label,
+        tone
+      };
+    }
+
+    if (histLen >= 2) {
+      return {
+        isLive: false,
+        sourceLabel: 'S&P500 / NDX100 每日索引',
+        asOfDate,
+        fetchedAt,
+        quality: 'ANNUAL_4Y',
+        qualityLabel: `✅ 完整年報三表 (${histLen} 個會計年度 · 含年度變化)`,
+        tone: 'emerald'
+      };
+    }
+    return {
+      isLive: false,
+      sourceLabel: 'S&P500 / NDX100 每日索引',
+      asOfDate,
+      fetchedAt,
+      quality: 'TTM_ONLY',
+      qualityLabel: '🟡 僅最新季報/TTM 估算（缺值畫成缺角，不補 0）',
+      tone: 'amber'
+    };
   },
 
   async loadUniverseIndex({ force = false } = {}) {

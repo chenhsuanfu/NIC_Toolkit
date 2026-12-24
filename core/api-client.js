@@ -82,4 +82,33 @@ export class GasApiClient {
   static async pushPendingQueue() {
     return store.pushPendingQueue({ silent: false });
   }
+
+  /**
+   * Pure proxy call to GAS: fetch any US stock (including off-index small/mid-cap tickers)
+   * without touching Google Sheets.
+   */
+  static async fetchUsStockHealth(symbol, { refresh = false } = {}) {
+    const { gasUrl, apiToken } = this.getCredentials();
+    if (!gasUrl || !apiToken) {
+      throw new Error('尚未設定 GAS 雲端連線，無法即時抓取索引外冷門美股（請至「設定」完成配對）');
+    }
+    const res = await fetch(gasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'fetchUsStockHealth',
+        token: apiToken,
+        symbol: String(symbol || '').trim().toUpperCase(),
+        refresh: Boolean(refresh)
+      })
+    });
+    if (!res.ok) {
+      throw new Error(`GAS 代理回應錯誤 (HTTP ${res.status})`);
+    }
+    const json = await res.json();
+    if (!json.ok) {
+      throw new Error(json.error || '無法抓取該美股資料（若尚未更新 GAS，請將新版 Code.gs 重新部署）');
+    }
+    return json.data;
+  }
 }

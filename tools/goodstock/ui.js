@@ -1,6 +1,7 @@
 import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
 import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META } from './us-core.js';
+import { GasApiClient } from '../../core/api-client.js';
 
 const isFiniteNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const fmtFixed = (v, d = 2, suffix = '') => (isFiniteNum(v) ? `${Number(v).toFixed(d)}${suffix}` : '—');
@@ -82,6 +83,8 @@ export class GoodStockUI {
     this.usSopStrictTrend = true;
     this.usSopExpandFocus = false;
     this.usSopInspectCode = null;
+    this.usSopSearchQuery = '';
+    this.isFetchingUsLive = false;
     this.usSopSort = { col: 'totalScore', dir: 'desc' };
     this._usUniverseTriggered = false;
 
@@ -840,6 +843,14 @@ export class GoodStockUI {
     const hasNav = idx >= 0 && navCodes.length > 1;
     const prevCode = hasNav && idx > 0 ? navCodes[idx - 1] : null;
     const nextCode = hasNav && idx < navCodes.length - 1 ? navCodes[idx + 1] : null;
+    const prov = UsGoodStockCore.getDataProvenance(stock);
+    const provPill = prov?.tone === 'emerald' ? 'pill-emerald' : prov?.tone === 'rose' ? 'pill-rose' : 'pill-amber';
+    const fetchedTimeStr = prov?.fetchedAt ? (() => {
+      try {
+        const d = new Date(prov.fetchedAt);
+        return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('zh-TW', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+      } catch (_) { return ''; }
+    })() : '';
 
     return `
       <div id="us-health-modal-backdrop" style="position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.72); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; padding:14px;">
@@ -862,6 +873,15 @@ export class GoodStockUI {
               <button type="button" class="btn btn-primary btn-sm" id="btn-us-close-inspect">✕ 關閉</button>
             </div>
           </div>
+
+          ${prov ? `
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-top:10px; padding:7px 10px; border-radius:8px; background:var(--bg-subtle); font-size:11.5px;">
+              <span class="pill ${provPill}" style="font-size:11px;">${prov.qualityLabel}</span>
+              <span class="text-muted">來源：<strong>${prov.sourceLabel}</strong></span>
+              <span class="text-muted">· 收盤基準日：<strong class="font-mono">${prov.asOfDate}</strong></span>
+              ${fetchedTimeStr ? `<span class="text-muted">· 更新時間：<strong class="font-mono">${fetchedTimeStr}</strong></span>` : ''}
+            </div>
+          ` : ''}
 
           <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center; padding-top:12px;">
             <div style="display:flex; flex-direction:column; align-items:center;">
@@ -953,7 +973,11 @@ export class GoodStockUI {
             ${meta.loaded ? `<span class="pill pill-emerald">共 ${meta.count} 檔</span>` : ''}
             ${meta.loaded && !meta.hasAnnualHealth ? `<span class="pill pill-amber">尚待更新 4 年年報歷史（請點右側觸發更新）</span>` : ''}
           </div>
-          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <input type="search" class="form-control font-mono" id="us-sop-ticker-search" value="${this.usSopSearchQuery || ''}" placeholder="查任意美股 (如 AMAT, RKLB)" style="width:175px; padding:4px 9px; font-size:12.5px;" />
+            <button type="button" class="btn btn-primary btn-sm" id="btn-us-ticker-search" ${this.isFetchingUsLive ? 'disabled' : ''}>
+              ${this.isFetchingUsLive ? '⏳ 抓取中...' : '🔍 查體質'}
+            </button>
             <a class="btn btn-ghost btn-sm" href="https://github.com/chenhsuanfu/NIC_Toolkit/actions/workflows/update-us-goodstock.yml" target="_blank" rel="noopener">
               ⚡ 觸發美股更新
             </a>
@@ -1001,7 +1025,10 @@ export class GoodStockUI {
     const focusVisible = this.usSopExpandFocus ? focusAll : focusAll.slice(0, 6);
 
     const inspectedStock = this.usSopInspectCode
-      ? (focusAll.find((s) => s.code === this.usSopInspectCode) || sortedItems.find((s) => s.code === this.usSopInspectCode) || null)
+      ? (focusAll.find((s) => s.code === this.usSopInspectCode) ||
+        sortedItems.find((s) => s.code === this.usSopInspectCode) ||
+        UsGoodStockCore.getEvaluatedStockByCode(this.usSopInspectCode, this.usSopStyle) ||
+        null)
       : null;
 
     const styleBtn = (st) => `
@@ -3010,6 +3037,51 @@ export class GoodStockUI {
         }
       });
     });
+    const usSearchInp = container.querySelector('#us-sop-ticker-search');
+    const usSearchBtn = container.querySelector('#btn-us-ticker-search');
+    const triggerUsSearch = async () => {
+      const q = (usSearchInp?.value || '').trim();
+      this.usSopSearchQuery = q;
+      if (!q) {
+        if (showToast) showToast('請輸入美股代號或公司名稱（如 AMAT、NVDA、RKLB）', 'error');
+        return;
+      }
+      // 1. Try local full 500+ universe or live cache first (instant)
+      const localHit = UsGoodStockCore.findStockInUniverse(q);
+      if (localHit) {
+        this.usSopInspectCode = localHit.code;
+        rerender();
+        return;
+      }
+      // 2. Off-index ticker -> fetch live via GAS pure proxy (no Sheet access)
+      const sym = q.toUpperCase().replace(/[^A-Z0-9.\-]/g, '').replace(/\./g, '-');
+      if (!sym) {
+        if (showToast) showToast('請輸入有效的美股英文代號（如 RKLB、PLTR）', 'error');
+        return;
+      }
+      this.isFetchingUsLive = true;
+      rerender();
+      try {
+        const liveData = await GasApiClient.fetchUsStockHealth(sym);
+        UsGoodStockCore.cacheLiveStock(liveData);
+        this.usSopInspectCode = liveData.code;
+        if (showToast) showToast(`✅ 已即時抓取美股 ${liveData.code}（基準日 ${liveData.asOfDate}）`);
+      } catch (err) {
+        if (showToast) showToast(`⚠️ 查詢 ${sym} 失敗：${err.message || err}`, 'error');
+      } finally {
+        this.isFetchingUsLive = false;
+        rerender();
+      }
+    };
+    if (usSearchBtn) usSearchBtn.addEventListener('click', triggerUsSearch);
+    if (usSearchInp) {
+      usSearchInp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          triggerUsSearch();
+        }
+      });
+    }
     container.querySelectorAll('th[data-us-sort-col]').forEach((th) => {
       th.addEventListener('click', () => {
         const col = th.getAttribute('data-us-sort-col');
