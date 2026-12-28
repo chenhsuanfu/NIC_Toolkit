@@ -11,6 +11,7 @@ const toNum = (v, fallback = 0) => {
 };
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const mean = (arr) => (arr.length ? arr.reduce((s, x) => s + Number(x || 0), 0) / arr.length : 0);
 
 export const GoodStockCore = {
@@ -1103,11 +1104,320 @@ export const GoodStockCore = {
   },
 
   /**
-   * 4-Step Winning Stock SOP Funnel (Fundamental x Momentum x Institutional Chip x Valuation)
+   * Taiwan Sector-Aware Fair Value Model (Pure function, zero DOM dependency)
+   * - Handles Taiwan's 4 archetypes: TECH_CAPEX, CYCLICAL, FIN_CONST, CASH_COW
+   * - De-cumulates Taiwan YTD quarterly FCF (fcfM) and smooths over 2 years (8 quarters)
+   * - Adds Cyclical Position Alert (PEAK_RISK / TROUGH_TURN / NEUTRAL) for cyclical stocks
    */
-  runFourStepSop(state, { style = 'golden', requireMomentum = false, limit = 20 } = {}) {
+  estimateTwFairValue(stock, overrides = {}) {
+    const code = String(stock?.code || '').trim();
+    const industry = String(stock?.industry || '');
+    const price = toNum(stock?.price, 0);
+    const marketCap = toNum(stock?.marketCap, 0); // 億元新台幣
+    const pb = stock?.pb !== null && stock?.pb !== undefined && Number(stock.pb) > 0 ? Number(stock.pb) : null;
+    const divYield = stock?.yield !== null && stock?.yield !== undefined && Number(stock.yield) > 0 ? Number(stock.yield) : null;
+    const quarters = Array.isArray(stock?.quarters) ? stock.quarters : [];
+    const monthly = Array.isArray(stock?.monthlyRevenues) ? stock.monthlyRevenues : [];
+    const avgSix = stock?.sixEval?.current?.avgScore ?? null;
+    const latestOpMargin = toNum(quarters[quarters.length - 1]?.opMargin, 0);
+
+    const STAR_TABLE = {
+      5: { stars: 5, label: '★★★★★', short: '5★ 大幅低估', tone: 'emerald', score: 25 },
+      4: { stars: 4, label: '★★★★☆', short: '4★ 低估具邊際', tone: 'emerald', score: 20 },
+      3: { stars: 3, label: '★★★☆☆', short: '3★ 合理價', tone: 'blue', score: 13 },
+      2: { stars: 2, label: '★★☆☆☆', short: '2★ 估值偏貴', tone: 'amber', score: 6 },
+      1: { stars: 1, label: '★☆☆☆☆', short: '1★ 嚴重高估', tone: 'rose', score: 0 }
+    };
+
+    // Exclude ETFs or missing price
+    const isEtf = /^00\d+/.test(code) || /ETF/i.test(industry);
+    if (isEtf || price <= 0) {
+      return {
+        applicable: false,
+        archetype: 'ETF_OR_INVALID',
+        modelType: '不適用',
+        reason: isEtf ? 'ETF 不適用個股公允價模型' : '缺少有效股價資料',
+        fairValue: null,
+        priceToFairValue: null,
+        marginOfSafetyPct: null,
+        upsidePct: null,
+        stars: null,
+        starMeta: null,
+        cycleAlert: null
+      };
+    }
+
+    // 1. Classify Taiwan stock archetype
+    let archetype = 'CASH_COW';
+    let archetypeLabel = '穩健現金牛';
+    if (/金融|保險|建材營造|證券/.test(industry)) {
+      archetype = 'FIN_CONST';
+      archetypeLabel = '金融/營建';
+    } else if (/航運|鋼鐵|水泥|塑膠|造紙|玻璃|油電|橡膠|紡織|化學工業/.test(industry)) {
+      archetype = 'CYCLICAL';
+      archetypeLabel = '景氣循環';
+    } else if (/半導體|電腦|電子|光電|通信網路|資訊服務|電機機械/.test(industry)) {
+      archetype = 'TECH_CAPEX';
+      archetypeLabel = '科技/高資本支出';
+    }
+
+    // 2. Compute TTM EPS & 8-quarter normalized annualized EPS
+    const last4Q = quarters.slice(-4);
+    const last8Q = quarters.slice(-8);
+    const ttmEps = last4Q.length >= 4
+      ? round2(last4Q.reduce((s, q) => s + toNum(q.eps, 0), 0))
+      : (stock?.pe && Number(stock.pe) > 0 ? round2(price / Number(stock.pe)) : null);
+    const normEps = last8Q.length >= 4
+      ? round2((last8Q.reduce((s, q) => s + toNum(q.eps, 0), 0) / last8Q.length) * 4)
+      : ttmEps;
+
+    // 3. De-cumulate Taiwan YTD quarterly fcfM and smooth over up to 2 annual periods
+    const byYear = new Map();
+    for (const q of quarters) {
+      const m = String(q?.q || '').match(/^(\d{4})Q([1-4])$/);
+      if (!m) continue;
+      const yr = Number(m[1]);
+      const qn = Number(m[2]);
+      if (q.fcfM === null || q.fcfM === undefined || !Number.isFinite(Number(q.fcfM))) continue;
+      if (!byYear.has(yr)) byYear.set(yr, {});
+      byYear.get(yr)[qn] = Number(q.fcfM);
+    }
+    const annualFcfs = [];
+    const sortedYears = Array.from(byYear.keys()).sort((a, b) => a - b);
+    for (const yr of sortedYears) {
+      const ym = byYear.get(yr);
+      if (Number.isFinite(ym[4])) {
+        annualFcfs.push(ym[4]);
+      } else if (yr === sortedYears[sortedYears.length - 1]) {
+        // Latest partial year -> build TTM FCF using prior year's Q4 - sameQ
+        const latestQn = Math.max(...Object.keys(ym).map(Number));
+        const prevYm = byYear.get(yr - 1);
+        if (prevYm && Number.isFinite(prevYm[4]) && Number.isFinite(prevYm[latestQn])) {
+          annualFcfs.push(ym[latestQn] + (prevYm[4] - prevYm[latestQn]));
+        }
+      }
+    }
+    const recentAnnualFcfs = annualFcfs.slice(-2);
+    const smoothedAnnualFcfM = recentAnnualFcfs.length
+      ? (recentAnnualFcfs.reduce((a, b) => a + b, 0) / recentAnnualFcfs.length)
+      : null;
+    // marketCap is in 億元 (= 100 百萬元), fcfM is in 百萬元
+    const fcfPerShare = (smoothedAnnualFcfM !== null && smoothedAnnualFcfM > 0 && marketCap > 0)
+      ? price * (smoothedAnnualFcfM / (marketCap * 100))
+      : null;
+
+    // 4. Quality / Moat tier & conservative growth rate
+    const moatKey = (avgSix !== null && avgSix >= 3.2 && latestOpMargin >= 15) ? 'WIDE'
+      : (avgSix !== null && avgSix >= 2.4 && latestOpMargin >= 8) ? 'NARROW'
+        : 'NONE';
+    const defaultFade = moatKey === 'WIDE' ? 8 : moatKey === 'NARROW' ? 5 : 2;
+    const defaultWaccPct = moatKey === 'WIDE' ? 8.5 : moatKey === 'NARROW' ? 9.5 : 10.5;
+    const waccPct = clamp(overrides.discountRatePct !== undefined ? Number(overrides.discountRatePct) : defaultWaccPct, 6.0, 15.0);
+    const fadeYears = clamp(overrides.fadeYears !== undefined ? Number(overrides.fadeYears) : defaultFade, 0, 12);
+
+    const qRevYoYs = last4Q.map((q) => (q.revYoY !== null && q.revYoY !== undefined ? Number(q.revYoY) : null)).filter((v) => v !== null && Number.isFinite(v) && v !== 0);
+    const latestMonthYoY = monthly.length && monthly[monthly.length - 1]?.yoy !== undefined ? Number(monthly[monthly.length - 1].yoy) : null;
+    let rawG = 6.0;
+    if (qRevYoYs.length && latestMonthYoY !== null && Number.isFinite(latestMonthYoY)) {
+      const avgQ = qRevYoYs.reduce((a, b) => a + b, 0) / qRevYoYs.length;
+      rawG = avgQ * 0.6 + latestMonthYoY * 0.4;
+    } else if (qRevYoYs.length) {
+      rawG = qRevYoYs.reduce((a, b) => a + b, 0) / qRevYoYs.length;
+    } else if (latestMonthYoY !== null && Number.isFinite(latestMonthYoY)) {
+      rawG = latestMonthYoY;
+    }
+    const defaultGrowthPct = round2(clamp(rawG, -5, 20));
+    const growthRatePct = clamp(overrides.growthRatePct !== undefined ? Number(overrides.growthRatePct) : defaultGrowthPct, -10, 25);
+
+    const runTwDcf = (fcf0, gPct, rPct, fYears) => {
+      if (!fcf0 || fcf0 <= 0) return null;
+      const g1 = gPct / 100;
+      const gTerm = 0.02;
+      const r = Math.max(rPct / 100, gTerm + 0.02);
+      let pv = 0;
+      let fcf = fcf0;
+      for (let t = 1; t <= 5; t += 1) {
+        fcf *= (1 + g1);
+        pv += fcf / Math.pow(1 + r, t);
+      }
+      for (let k = 1; k <= fYears; k += 1) {
+        const t = 5 + k;
+        const gFade = g1 - ((g1 - gTerm) * (k / (fYears + 1)));
+        fcf *= (1 + gFade);
+        pv += fcf / Math.pow(1 + r, t);
+      }
+      const tv = (fcf * (1 + gTerm)) / (r - gTerm);
+      pv += tv / Math.pow(1 + r, 5 + fYears);
+      return Number.isFinite(pv) && pv > 0 ? pv : null;
+    };
+
+    // 5. Evaluate Cyclical Position Alert (for CYCLICAL archetype)
+    let cycleAlert = null;
+    if (archetype === 'CYCLICAL') {
+      const epsRatio = (normEps && normEps > 0 && ttmEps && ttmEps > 0) ? (ttmEps / normEps) : null;
+      const prevOpM = quarters.length >= 2 ? toNum(quarters[quarters.length - 2]?.opMargin, null) : null;
+      const opImproving = prevOpM !== null && latestOpMargin > prevOpM;
+      const revTurningUp = latestMonthYoY !== null && Number.isFinite(latestMonthYoY) && latestMonthYoY > 0;
+      const revTurningDown = latestMonthYoY !== null && Number.isFinite(latestMonthYoY) && latestMonthYoY < 0;
+
+      if ((epsRatio !== null && epsRatio >= 1.3) || (pb !== null && pb > 1.8 && revTurningDown)) {
+        cycleAlert = {
+          status: 'PEAK_RISK',
+          label: '⚠️ 景氣高檔區｜慎防低PE陷阱',
+          tone: 'rose',
+          advice: '當下獲利高於近 2 年常態水準或高 PB 轉弱，低本益比恐為景氣高點陷阱，慎防追高'
+        };
+      } else if (pb !== null && pb <= 1.2 && (revTurningUp || opImproving)) {
+        cycleAlert = {
+          status: 'TROUGH_TURN',
+          label: '🟢 景氣谷底轉強｜具下檔保護',
+          tone: 'emerald',
+          advice: '股價淨值比低 (PB ≤ 1.2) 具淨值支撐，且營收或營益率出現回溫訊號，可分批觀察'
+        };
+      } else {
+        cycleAlert = {
+          status: 'NEUTRAL',
+          label: '🟡 景氣中性區｜搭配PB判斷',
+          tone: 'amber',
+          advice: '處於景氣循環中性或磨底階段，建議搭配 PB 淨值與月營收 YoY 轉折判斷，勿單看 PE'
+        };
+      }
+    }
+
+    // 6. Compute Fair Value by Archetype
+    const bvps = pb ? (price / pb) : null;
+    const yieldValue = (divYield && divYield >= 3.0) ? ((price * (divYield / 100)) / 0.05) : null;
+    let fairValueRaw = null;
+    let modelType = '';
+    let reason = '';
+
+    if (archetype === 'FIN_CONST') {
+      const roePct = (ttmEps && ttmEps > 0 && bvps && bvps > 0) ? (ttmEps / bvps) * 100 : 10;
+      const fairPb = clamp(roePct / 10, 0.8, 2.2);
+      const pbValue = bvps ? bvps * fairPb : null;
+      if (pbValue && yieldValue) {
+        fairValueRaw = pbValue * 0.6 + yieldValue * 0.4;
+        modelType = '金融營建 PB+殖利率';
+        reason = `合理 PB ${fairPb.toFixed(2)}x (60%) ＋ 5% 殖利率支撐 (40%)`;
+      } else if (pbValue) {
+        fairValueRaw = pbValue;
+        modelType = '金融營建 PB 估值';
+        reason = `依 ROE 推估合理 PB ${fairPb.toFixed(2)}x × 淨值 ${bvps.toFixed(1)} 元`;
+      } else if (yieldValue) {
+        fairValueRaw = yieldValue;
+        modelType = '殖利率支撐估值';
+        reason = `依 5% 目標殖利率推估合理價`;
+      }
+    } else if (archetype === 'CYCLICAL') {
+      const cycPe = clamp(10 + (avgSix !== null && avgSix >= 3.0 ? 2 : 0), 9, 13);
+      const epsValue = (normEps && normEps > 0) ? (normEps * cycPe) : null;
+      const pbAnchor = bvps ? (bvps * 1.15) : null;
+      if (epsValue && pbAnchor) {
+        fairValueRaw = epsValue * 0.55 + pbAnchor * 0.45;
+        modelType = '景氣循環常態化';
+        reason = `近 8 季常態 EPS ${normEps.toFixed(2)} × ${cycPe}x (55%) ＋ PB 淨值錨 (45%)`;
+      } else if (pbAnchor) {
+        fairValueRaw = pbAnchor;
+        modelType = '景氣循環 PB 淨值錨';
+        reason = `獲利波動大，改以 1.15x 淨值 (${bvps.toFixed(1)} 元) 作為循環公允錨`;
+      }
+    } else if (archetype === 'TECH_CAPEX') {
+      const fairPe = clamp(12 + Math.max(0, growthRatePct) * 0.45 + (avgSix !== null && avgSix >= 3.0 ? 2.5 : avgSix !== null && avgSix >= 2.5 ? 1 : 0), 11, 22);
+      const peValue = (ttmEps && ttmEps > 0) ? (ttmEps * fairPe) : null;
+      const dcfValue = runTwDcf(fcfPerShare, growthRatePct, waccPct, fadeYears);
+      if (peValue && dcfValue) {
+        fairValueRaw = peValue * 0.70 + dcfValue * 0.30;
+        modelType = '科技成長PE+平滑DCF';
+        reason = `成長合理 PE ${fairPe.toFixed(1)}x (70%) ＋ 2年平滑 DCF (30%, WACC ${waccPct}%)`;
+      } else if (peValue) {
+        fairValueRaw = peValue;
+        modelType = '科技成長合理PE (擴廠保護)';
+        reason = `擴廠期 FCF 偏低，自動 100% 採成長合理 PE ${fairPe.toFixed(1)}x × TTM EPS ${ttmEps.toFixed(2)}`;
+      } else if (dcfValue) {
+        fairValueRaw = dcfValue;
+        modelType = '2年平滑 DCF';
+        reason = `依 2 年平滑自由現金流折現 (成長 ${growthRatePct}% / WACC ${waccPct}%)`;
+      }
+    } else {
+      // CASH_COW
+      const steadyPe = clamp(12 + Math.max(0, growthRatePct) * 0.35 + (avgSix !== null && avgSix >= 3.0 ? 2 : 0), 10, 20);
+      const peValue = (ttmEps && ttmEps > 0) ? (ttmEps * steadyPe) : null;
+      const anchorVal = (peValue && yieldValue) ? (peValue * 0.65 + yieldValue * 0.35) : (peValue || yieldValue);
+      const dcfValue = runTwDcf(fcfPerShare, growthRatePct, waccPct, fadeYears);
+      if (dcfValue && anchorVal) {
+        fairValueRaw = dcfValue * 0.60 + anchorVal * 0.40;
+        modelType = '穩健DCF+PE混合';
+        reason = `2年平滑 3-Stage DCF (60%) ＋ 合理 PE/殖利率 (40%)`;
+      } else if (dcfValue) {
+        fairValueRaw = dcfValue;
+        modelType = '2年平滑 DCF';
+        reason = `依 2 年平滑自由現金流折現 (成長 ${growthRatePct}% / WACC ${waccPct}%)`;
+      } else if (anchorVal) {
+        fairValueRaw = anchorVal;
+        modelType = '穩健PE/殖利率估值';
+        reason = `合理 PE ${steadyPe.toFixed(1)}x 與殖利率支撐推估`;
+      }
+    }
+
+    if (!fairValueRaw || !Number.isFinite(fairValueRaw) || fairValueRaw <= 0) {
+      return {
+        applicable: false,
+        archetype,
+        archetypeLabel,
+        modelType: '虧損/資料不足',
+        reason: '近期虧損或缺少有效 EPS/FCF/淨值資料，暫不適用公允價模型',
+        fairValue: null,
+        priceToFairValue: null,
+        marginOfSafetyPct: null,
+        upsidePct: null,
+        stars: null,
+        starMeta: null,
+        cycleAlert
+      };
+    }
+
+    const fairValue = round2(fairValueRaw);
+    const priceToFairValue = round2(price / fairValue);
+    const marginOfSafetyPct = Math.round(((fairValue - price) / fairValue) * 1000) / 10;
+    const upsidePct = Math.round(((fairValue - price) / price) * 1000) / 10;
+    const stars = priceToFairValue <= 0.80 ? 5
+      : priceToFairValue <= 0.95 ? 4
+        : priceToFairValue <= 1.15 ? 3
+          : priceToFairValue <= 1.35 ? 2
+            : 1;
+
+    return {
+      applicable: true,
+      archetype,
+      archetypeLabel,
+      modelType,
+      reason,
+      fairValue,
+      priceToFairValue,
+      marginOfSafetyPct,
+      upsidePct,
+      stars,
+      starMeta: STAR_TABLE[stars],
+      cycleAlert,
+      assumptions: {
+        moat: moatKey,
+        growthRatePct,
+        discountRatePct: waccPct,
+        fadeYears,
+        ttmEps,
+        normEps,
+        fcfPerShare: fcfPerShare ? round2(fcfPerShare) : null
+      }
+    };
+  },
+
+  /**
+   * 4-Step Winning Stock SOP Funnel (Fundamental x Momentum x Institutional Chip x TW Fair Value)
+   */
+  runFourStepSop(state, { style = 'golden', requireMomentum = false, onlyUndervalued = false, minStars = 0, limit = 20 } = {}) {
     const universe = this.getEnrichedUniverse(state);
     const baseline = this.getUniverseBaselinePeriods(state);
+    const starFloor = Number(minStars) > 0 ? Number(minStars) : (onlyUndervalued ? 4 : 0);
 
     // Step 2: Fundamental Quality & Catalyst Pool (strictly filter out landmine stocks)
     const step2Pool = [];
@@ -1137,7 +1447,7 @@ export const GoodStockCore = {
       step2Pool.push(s);
     }
 
-    // Step 3 & Step 4: Momentum + Chip confirmation & Valuation safety margin
+    // Step 3 & Step 4: Momentum + Chip confirmation & TW Fair Value safety margin
     const scored = [];
     let momentumCount = 0;
 
@@ -1152,10 +1462,27 @@ export const GoodStockCore = {
       if (hasMomentumOrChip) momentumCount += 1;
       if (requireMomentum && !hasMomentumOrChip) continue;
 
-      // Valuation status
+      const fairValueModel = this.estimateTwFairValue(s);
+      if (starFloor > 0 && (!fairValueModel.applicable || (fairValueModel.stars || 0) < starFloor)) continue;
+
+      // Valuation status driven by TW Fair Value + Cyclical Position Alert
       let valuationLevel = 'FAIR'; // 'CHEAP' | 'FAIR' | 'EXPENSIVE'
       let valuationLabel = '🟡 合理區間｜可分批';
-      if (s.pe !== null && s.pe > 0) {
+      if (fairValueModel.cycleAlert?.status === 'PEAK_RISK') {
+        valuationLevel = 'EXPENSIVE';
+        valuationLabel = fairValueModel.cycleAlert.label;
+      } else if (fairValueModel.applicable) {
+        if (fairValueModel.stars >= 4) {
+          valuationLevel = 'CHEAP';
+          valuationLabel = `🟢 ${fairValueModel.stars}★低估｜優先布局`;
+        } else if (fairValueModel.stars === 3) {
+          valuationLevel = 'FAIR';
+          valuationLabel = '🟡 3★合理｜可分批';
+        } else {
+          valuationLevel = 'EXPENSIVE';
+          valuationLabel = `🟠 ${fairValueModel.stars}★偏貴｜等拉回`;
+        }
+      } else if (s.pe !== null && s.pe > 0) {
         if (s.pe <= 15) {
           valuationLevel = 'CHEAP';
           valuationLabel = '🟢 估值偏低｜優先布局';
@@ -1168,6 +1495,9 @@ export const GoodStockCore = {
       // Build human-readable badges (max 4 concise badges)
       const badges = [];
       badges.push({ text: `六大 ${avg.toFixed(2)}★`, tone: 'emerald' });
+      if (fairValueModel.cycleAlert) {
+        badges.push({ text: fairValueModel.cycleAlert.status === 'PEAK_RISK' ? '⚠️ 景氣高檔' : fairValueModel.cycleAlert.status === 'TROUGH_TURN' ? '🟢 谷底轉強' : '🟡 景氣循環', tone: fairValueModel.cycleAlert.tone });
+      }
       if (s.isInflection) badges.push({ text: '拐點翻紅', tone: 'blue' });
       if ((s.revNewHighMonths || 0) >= 3) badges.push({ text: `營收${s.revNewHighMonths}M新高`, tone: 'emerald' });
       else if ((s.opMarginNewHighQuarters || 0) >= 3) badges.push({ text: `營益率${s.opMarginNewHighQuarters}Q新高`, tone: 'emerald' });
@@ -1179,23 +1509,38 @@ export const GoodStockCore = {
       if (hasTrustBuy) badges.push({ text: `投信5日 +${s.trustNet5d}張`, tone: 'amber' });
       else if (hasForeignBuy) badges.push({ text: `外資5日 +${s.foreignNet5d}張`, tone: 'amber' });
 
-      // Composite SOP score (0..100)
-      let sopScore = Math.min(45, (avg / 4.0) * 45);
-      if ((s.revNewHighMonths || 0) >= 3) sopScore += 10;
-      if ((s.opMarginNewHighQuarters || 0) >= 3) sopScore += 8;
-      if ((s.epsNewHighQuarters || 0) >= 3) sopScore += 7;
-      if (s.isInflection) sopScore += 8;
-      if (isBullMa) sopScore += 8;
-      if (hasVolSurge) sopScore += 5;
-      if (hasTrustBuy) sopScore += 7;
-      if (hasForeignBuy) sopScore += 4;
-      if (valuationLevel === 'CHEAP') sopScore += 6;
-      else if (valuationLevel === 'EXPENSIVE') sopScore -= 6;
+      // Composite SOP score (0..100): Fundamental & Catalysts (45) + TW Fair Value (25) + Momentum & Chips (30)
+      let rawFund = Math.min(30, (avg / 4.0) * 30);
+      if ((s.revNewHighMonths || 0) >= 3) rawFund += 5;
+      if ((s.opMarginNewHighQuarters || 0) >= 3) rawFund += 4;
+      if ((s.epsNewHighQuarters || 0) >= 3) rawFund += 3;
+      if (s.isInflection) rawFund += 3;
+      const fundPts = clamp(rawFund, 0, 45);
+
+      const fvPts = fairValueModel.applicable && fairValueModel.starMeta
+        ? fairValueModel.starMeta.score
+        : 10;
+
+      let momChipPts = 0;
+      if (isBullMa) momChipPts += 10;
+      if (hasVolSurge) momChipPts += 6;
+      if (hasTrustBuy) momChipPts += 9;
+      if (hasForeignBuy) momChipPts += 5;
+      momChipPts = clamp(momChipPts, 0, 30);
+
+      let sopScore = fundPts + fvPts + momChipPts;
+      if (fairValueModel.cycleAlert?.status === 'PEAK_RISK') sopScore -= 12;
       sopScore = Math.max(10, Math.min(99, Math.round(sopScore)));
 
       scored.push({
         ...s,
+        fairValueModel,
         sopScore,
+        sopDimensions: {
+          fundamental: Math.round(fundPts),
+          fairValue: Math.round(fvPts),
+          momentumChips: Math.round(momChipPts)
+        },
         hasMomentumOrChip,
         valuationLevel,
         valuationLabel,
@@ -1945,9 +2290,62 @@ agentBridge.registerModule('goodstock', {
         sixEval: stock.sixEval,
         landmines: stock.landmines,
         tradeAction: GoodStockCore.evaluateTradeAction(stock),
+        fairValueModel: GoodStockCore.estimateTwFairValue(stock),
         growth: GoodStockCore.computeGrowthAnalysis(stock),
         target1Y: GoodStockCore.estimateTargetPrices(stock, { horizon: 1 }),
         target3Y: GoodStockCore.estimateTargetPrices(stock, { horizon: 3 })
+      };
+    },
+    estimateTwFairValue: (state, params) => {
+      const codes = Array.isArray(params?.tickers)
+        ? params.tickers
+        : (params?.code ? [params.code] : []);
+      if (!codes.length) return { error: 'Please provide code or tickers[]' };
+      const universe = GoodStockCore.getEnrichedUniverse(state);
+      const byCode = new Map(universe.map((u) => [String(u.code), u]));
+      const overrides = {
+        growthRatePct: params?.growthRatePct,
+        discountRatePct: params?.discountRatePct,
+        fadeYears: params?.fadeYears
+      };
+      const results = codes.map((c) => {
+        const key = String(c).trim();
+        const stock = byCode.get(key) || universe.find((u) => u.name === key);
+        if (!stock) return { code: key, found: false };
+        return {
+          code: stock.code,
+          name: stock.name,
+          industry: stock.industry,
+          found: true,
+          price: stock.price,
+          ...GoodStockCore.estimateTwFairValue(stock, overrides)
+        };
+      });
+      return { count: results.length, results };
+    },
+    runFourStepSop: (state, params) => {
+      const res = GoodStockCore.runFourStepSop(state, params || {});
+      return {
+        style: res.style,
+        baseline: res.baseline,
+        funnel: res.funnel,
+        items: res.items.map((s) => ({
+          code: s.code,
+          name: s.name,
+          industry: s.industry,
+          price: s.price,
+          pe: s.pe,
+          pb: s.pb,
+          sopScore: s.sopScore,
+          sopDimensions: s.sopDimensions,
+          valuationLevel: s.valuationLevel,
+          valuationLabel: s.valuationLabel,
+          fairValue: s.fairValueModel?.fairValue ?? null,
+          marginOfSafetyPct: s.fairValueModel?.marginOfSafetyPct ?? null,
+          stars: s.fairValueModel?.stars ?? null,
+          modelType: s.fairValueModel?.modelType ?? null,
+          cycleAlert: s.fairValueModel?.cycleAlert ?? null
+        }))
       };
     },
     screenSixIndicators: (state, params) => {
@@ -2050,6 +2448,33 @@ agentBridge.registerModule('goodstock', {
           momDeltaMode: { type: 'string', enum: ['ALL', 'UP', 'UP_015', 'NON_DEC', 'DOWN'] },
           qoqDeltaMode: { type: 'string', enum: ['ALL', 'UP', 'UP_030', 'UP_050', 'NON_DEC', 'DOWN'] },
           scope: { type: 'string', enum: ['ALL', 'HOLDINGS', 'WATCHLIST'] }
+        }
+      }
+    },
+    {
+      name: 'estimateTwFairValue',
+      description: '批量或單檔計算台股產業分流公允價（科技高資本支出/景氣循環常態化/金融營建PB殖利率/穩健DCF混合）與景氣循環位階提醒',
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: '單檔台股代號或名稱（如 2330 或 台積電）' },
+          tickers: { type: 'array', items: { type: 'string' }, description: '批量台股代號清單（如 ["2330","2884","2603"]）' },
+          growthRatePct: { type: 'number', description: '選填：覆寫前 5 年成長率 (%)' },
+          discountRatePct: { type: 'number', description: '選填：覆寫折現率 WACC (%)' }
+        }
+      }
+    },
+    {
+      name: 'runFourStepSop',
+      description: '執行台股四步選股 SOP（整合零地雷、動能籌碼、台股公允價 1~5★ 與景氣循環位階風控）',
+      parameters: {
+        type: 'object',
+        properties: {
+          style: { type: 'string', enum: ['golden', 'inflection', 'defensive'] },
+          requireMomentum: { type: 'boolean' },
+          onlyUndervalued: { type: 'boolean', description: '只顯示 4★~5★ 低估標的' },
+          minStars: { type: 'number', description: '最低星等 (1~5)' },
+          limit: { type: 'number' }
         }
       }
     },

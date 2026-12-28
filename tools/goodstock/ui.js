@@ -1,6 +1,6 @@
 import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
-import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META } from './us-core.js';
+import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorningstarFairValue } from './us-core.js';
 import { HORIZON_OPTIONS } from './time-machine.js';
 import { GasApiClient } from '../../core/api-client.js';
 
@@ -87,11 +87,13 @@ export class GoodStockUI {
     this.usSopSector = 'ALL';
     this.usSopHealthFilter = 'ALL';
     this.usSopOnlyImproving = false;
+    this.usSopOnlyUndervalued = false;
     this.usSopExcludeRed = true;
     this.usSopStrictTrend = true;
     this.usSopExpandFocus = false;
     this.usSopInspectCode = null;
     this.usSopSearchQuery = '';
+    this.usFvOverrides = {};
     this.isFetchingUsLive = false;
     this.usSopSort = { col: 'totalScore', dir: 'desc' };
     this._usUniverseTriggered = false;
@@ -116,6 +118,7 @@ export class GoodStockUI {
 
     this.sopStyle = 'golden'; // 'golden' | 'inflection' | 'defensive'
     this.sopRequireMomentum = false;
+    this.sopOnlyUndervalued = false;
 
     this.strongFilters = {
       scope: 'ALL',
@@ -751,6 +754,9 @@ export class GoodStockUI {
       if (col === 'distMa50Pct') return cmpNullableNum(a.distMa50Pct, b.distMa50Pct, mul);
       if (col === 'forwardPe') return cmpNullableNum(a.forwardPe, b.forwardPe, mul);
       if (col === 'pegRatio') return cmpNullableNum(a.pegRatio, b.pegRatio, mul);
+      if (col === 'fairValue') return cmpNullableNum(a.fairValueModel?.fairValue, b.fairValueModel?.fairValue, mul);
+      if (col === 'marginOfSafetyPct') return cmpNullableNum(a.fairValueModel?.marginOfSafetyPct, b.fairValueModel?.marginOfSafetyPct, mul);
+      if (col === 'stars') return cmpNullableNum(a.fairValueModel?.stars, b.fairValueModel?.stars, mul);
       if (col === 'price') return cmpNullableNum(a.price, b.price, mul);
       return 0;
     });
@@ -841,6 +847,92 @@ export class GoodStockUI {
     `;
   }
 
+  _renderUsFairValueBlock(stock) {
+    const ov = this.usFvOverrides[stock.code] || {};
+    const fv = estimateMorningstarFairValue(stock, ov);
+    const a = fv.assumptions || {};
+    const hasCustom = Object.keys(ov).length > 0;
+    const starPillCls = fv.starMeta?.tone === 'emerald' ? 'pill-emerald'
+      : fv.starMeta?.tone === 'rose' ? 'pill-rose'
+        : fv.starMeta?.tone === 'amber' ? 'pill-amber'
+          : fv.starMeta?.tone === 'blue' ? 'pill-blue' : '';
+    const dims = stock.sop?.dimensions || {};
+
+    const mosText = fv.applicable && isFiniteNum(fv.marginOfSafetyPct)
+      ? (fv.marginOfSafetyPct >= 0
+        ? `折價 ${fv.marginOfSafetyPct.toFixed(1)}%（安全邊際佳）`
+        : `溢價 ${Math.abs(fv.marginOfSafetyPct).toFixed(1)}%（高於公允價）`)
+      : '不適用 DCF';
+
+    return `
+      <div style="display:flex; flex-direction:column; gap:12px; padding-top:8px;">
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px;">
+          <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+            <div class="text-muted" style="font-size:11px;">類晨星公允價 (Fair Value)</div>
+            <div class="font-mono" style="font-size:20px; font-weight:800; color:var(--accent-blue); margin-top:2px;">
+              ${fv.applicable ? `$${fmtFixed(fv.fairValue, 2)}` : '不適用 DCF'}
+            </div>
+            <div class="text-muted" style="font-size:11px;">現價 $${fmtFixed(stock.price, 2)} ${fv.applicable ? `· P/FV ${fmtFixed(fv.priceToFairValue, 2)}x` : ''}</div>
+          </div>
+          <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+            <div class="text-muted" style="font-size:11px;">安全邊際 / 評級</div>
+            <div style="margin-top:4px;">
+              ${fv.applicable
+                ? `<span class="pill ${starPillCls}" style="font-size:12px; font-weight:700;">${fv.starMeta.label} ${fv.starMeta.short}</span>`
+                : `<span class="pill">PE/PEG 替代估值</span>`}
+            </div>
+            <div class="text-muted" style="font-size:11px; margin-top:4px;">${mosText}</div>
+          </div>
+          <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+            <div class="text-muted" style="font-size:11px;">護城河推估 (Economic Moat)</div>
+            <div style="font-size:14px; font-weight:700; margin-top:4px;">${fv.moat?.label || '—'}</div>
+            <div class="text-muted" style="font-size:11px;">衰退期 ${a.fadeYears ?? '—'} 年 · WACC ${fmtFixed(a.discountRatePct, 1, '%')}</div>
+          </div>
+          <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+            <div class="text-muted" style="font-size:11px;">SOP 100分拆解</div>
+            <div class="font-mono" style="font-size:16px; font-weight:800; margin-top:2px;">${fmtFixed(stock.sop?.totalScore, 1)} / 100</div>
+            <div class="text-muted" style="font-size:10.5px;">體質 ${dims.fundamental ?? 0}/35 · 公允 ${dims.fairValue ?? 0}/25 · 趨勢 ${dims.trendRs ?? 0}/25 · 防呆 ${dims.valuationGuard ?? 0}/15</div>
+          </div>
+        </div>
+
+        <div style="padding:9px 12px; border-radius:8px; background:var(--bg-subtle); font-size:12px; line-height:1.5;">
+          <strong>模型說明：</strong>${fv.reason}
+          ${a.growthCapped ? '<span class="pill pill-amber" style="margin-left:6px; font-size:10.5px;">已套用 25% 成長率保守封頂</span>' : ''}
+          ${fv.applicable && fv.pvBreakdown ? `<div class="text-muted" style="font-size:11px; margin-top:4px;">現值結構：第一階段(5年) ${fv.pvBreakdown.stage1Pct}% · 第二階段(衰退期) ${fv.pvBreakdown.stage2Pct}% · 第三階段(永續終值) ${fv.pvBreakdown.terminalPct}% · 每股 FCF $${fmtFixed(fv.fcfPerShare, 2)}</div>` : ''}
+        </div>
+
+        ${fv.applicable ? `
+          <div style="padding:12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(255,255,255,0.02));">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+              <strong style="font-size:12.5px;">🎛️ 互動參數微調（即時試算公允價）</strong>
+              ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-us-fv-reset" data-us-fv-code="${stock.code}">↺ 恢復自動推估</button>` : '<span class="text-muted" style="font-size:11px;">目前為系統自動推估參數</span>'}
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; font-size:12px;">
+              <label style="display:flex; flex-direction:column; gap:4px;">
+                <span>護城河等級（決定衰退期）</span>
+                <select class="form-select" id="us-fv-moat" data-us-fv-code="${stock.code}">
+                  ${Object.values(MOAT_META).map((m) => `<option value="${m.key}" ${a.moat === m.key ? 'selected' : ''}>${m.label} (${m.fadeYears}年)</option>`).join('')}
+                </select>
+              </label>
+              <label style="display:flex; flex-direction:column; gap:4px;">
+                <span>前 5 年 FCF 年成長率：<strong class="font-mono">${fmtFixed(a.growthRatePct, 1, '%')}</strong></span>
+                <input type="range" id="us-fv-growth" data-us-fv-code="${stock.code}" min="-5" max="30" step="0.5" value="${a.growthRatePct ?? 10}" />
+              </label>
+              <label style="display:flex; flex-direction:column; gap:4px;">
+                <span>折現率 WACC：<strong class="font-mono">${fmtFixed(a.discountRatePct, 1, '%')}</strong></span>
+                <input type="range" id="us-fv-wacc" data-us-fv-code="${stock.code}" min="6.5" max="14.0" step="0.5" value="${a.discountRatePct ?? 9.5}" />
+              </label>
+            </div>
+          </div>
+        ` : `
+          <div style="padding:10px 12px; border-radius:8px; border:1px dashed var(--border-color); font-size:12px;">
+            此標的因產業特性或最新自由現金流為負而不適用 FCF 折現；系統已自動改用 <strong>Fwd PE (${fmtFixed(stock.forwardPe, 1)}) / PEG (${fmtFixed(stock.pegRatio, 2)})</strong> 給予估值分（${dims.fairValue ?? 0}/25）。
+          </div>
+        `}
+      </div>
+    `;
+  }
+
   _renderUsHealthDetailCard(stock, navCodes = []) {
     if (!stock) return '';
     const fh = stock.finHealth || {};
@@ -870,6 +962,9 @@ export class GoodStockUI {
               <span style="font-weight:700;">${stock.name}</span>
               <span class="pill ${toneCls}">${hm.label}</span>
               <span class="pill">五維均分 ${fmtFixed(stock.sop.avgScore, 2)} / 5.0</span>
+              ${stock.fairValueModel?.applicable
+                ? `<span class="pill ${stock.fairValueModel.starMeta?.tone === 'emerald' ? 'pill-emerald' : stock.fairValueModel.starMeta?.tone === 'rose' ? 'pill-rose' : stock.fairValueModel.starMeta?.tone === 'amber' ? 'pill-amber' : 'pill-blue'}">${stock.fairValueModel.stars}★ 公允 $${fmtFixed(stock.fairValueModel.fairValue, 0)}</span>`
+                : `<span class="pill">PE 替代估值</span>`}
               ${this._renderDeltaBadge(stock.sop.deltaYoY, '年 ')}
             </div>
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
@@ -886,6 +981,7 @@ export class GoodStockUI {
           <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
           <div class="sub-tabs" style="margin:0 0 10px 0;">
             <button type="button" class="sub-tab ${this.usDetailTab === 'health' ? 'active' : ''}" data-us-detail-tab="health">📊 五維體質</button>
+            <button type="button" class="sub-tab ${this.usDetailTab === 'fairvalue' ? 'active' : ''}" data-us-detail-tab="fairvalue">💎 公允價模型</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'timemachine' ? 'active' : ''}" data-us-detail-tab="timemachine">⏳ 時光機驗證</button>
           </div>
           ${prov ? `
@@ -897,7 +993,11 @@ export class GoodStockUI {
             </div>
           ` : ''}
 
-          ${this.usDetailTab === 'timemachine' ? this._renderTimeMachineBlock(stock, 'US', { embedded: true }) : `
+          ${this.usDetailTab === 'timemachine'
+            ? this._renderTimeMachineBlock(stock, 'US', { embedded: true })
+            : this.usDetailTab === 'fairvalue'
+              ? this._renderUsFairValueBlock(stock)
+              : `
           <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center; padding-top:12px;">
             <div style="display:flex; flex-direction:column; align-items:center;">
               ${this._renderUsRadarSvg(fh.dims, fh.prevDims)}
@@ -970,6 +1070,7 @@ export class GoodStockUI {
       sector: this.usSopSector,
       healthFilter: this.usSopHealthFilter,
       onlyImproving: this.usSopOnlyImproving,
+      onlyUndervalued: this.usSopOnlyUndervalued,
       excludeRed: this.usSopExcludeRed,
       strictTrend: this.usSopStrictTrend
     });
@@ -1113,6 +1214,10 @@ export class GoodStockUI {
             <span>只看體質轉強 (▲YoY)</span>
           </label>
           <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; padding:5px 9px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
+            <input type="checkbox" id="us-sop-only-undervalued" ${this.usSopOnlyUndervalued ? 'checked' : ''} />
+            <span>💎 只看低估 (4~5★)</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; padding:5px 9px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
             <input type="checkbox" id="us-sop-exclude-red" ${this.usSopExcludeRed ? 'checked' : ''} />
             <span>Step 1 排除 🔴 紅燈</span>
           </label>
@@ -1144,7 +1249,7 @@ export class GoodStockUI {
           <div>
             <div class="card-title">🏆 今日優先行動焦點（共 ${focusAll.length} 檔，無上限）</div>
             <div class="text-muted" style="font-size:12px; margin-top:2px;">
-              自動剔除 🔴 紅燈地雷、「50MA 乖離過熱 (&gt;+15%)」與「7 天內即將財報」標的；點「體質」可展開五維雷達與 4 年變化。
+              自動剔除 🔴 紅燈地雷、「1★ 嚴重高估 (&gt;+35%)」、「50MA 乖離過熱 (&gt;+15%)」與「7 天內即將財報」標的；點「體質」可展開五維雷達與類晨星公允價試算。
             </div>
           </div>
           ${focusAll.length > 6 ? `
@@ -1215,6 +1320,7 @@ export class GoodStockUI {
                 <th>健康色 / 行動</th>
                 ${this._usSortTh('finAvgScore', '五維體質 (年變化)', 'desc', 'right')}
                 ${this._usSortTh('totalScore', '綜合分', 'desc', 'right')}
+                ${this._usSortTh('marginOfSafetyPct', '類晨星公允價 (安全邊際)', 'desc', 'right')}
                 ${this._usSortTh('price', '股價', 'desc', 'right')}
                 ${this._usSortTh('rsRating', 'RS', 'desc', 'right')}
                 ${this._usSortTh('distMa50Pct', '50MA 乖離', 'asc', 'right')}
@@ -1247,6 +1353,14 @@ export class GoodStockUI {
                   <td class="font-mono" style="text-align:right; font-weight:800;">
                     <span class="${s.sop.totalScore >= 75 ? 'text-emerald' : ''}">${fmtFixed(s.sop.totalScore, 1)}</span>
                   </td>
+                  <td class="font-mono" style="text-align:right; white-space:nowrap;">
+                    ${s.fairValueModel?.applicable ? `
+                      <div style="font-weight:700;">$${fmtFixed(s.fairValueModel.fairValue, 1)} <span class="pill ${toneToPill(s.fairValueModel.starMeta?.tone)}" style="font-size:9.5px; padding:1px 5px;">${s.fairValueModel.stars}★</span></div>
+                      <div class="${s.fairValueModel.marginOfSafetyPct >= 5 ? 'text-emerald' : s.fairValueModel.marginOfSafetyPct < -15 ? 'text-rose' : 'text-muted'}" style="font-size:10.5px;">
+                        ${s.fairValueModel.marginOfSafetyPct >= 0 ? `折價 ${s.fairValueModel.marginOfSafetyPct.toFixed(0)}%` : `溢價 ${Math.abs(s.fairValueModel.marginOfSafetyPct).toFixed(0)}%`}
+                      </div>
+                    ` : '<span class="text-muted" style="font-size:11px;">不適用 DCF</span>'}
+                  </td>
                   <td class="font-mono" style="text-align:right;">$${fmtFixed(s.price, 2)}</td>
                   <td class="font-mono" style="text-align:right; font-weight:700;">
                     <span class="${(s.rsRating || 0) >= 80 ? 'text-emerald' : ''}">${s.rsRating ?? '—'}</span>
@@ -1277,7 +1391,7 @@ export class GoodStockUI {
                   </td>
                 </tr>
               `).join('')}
-              ${visibleItems.length === 0 ? `<tr><td colspan="12" class="text-muted" style="text-align:center; padding:22px;">目前條件下無符合資格的美股，建議放寬產業或關閉嚴格篩選</td></tr>` : ''}
+              ${visibleItems.length === 0 ? `<tr><td colspan="13" class="text-muted" style="text-align:center; padding:22px;">目前條件下無符合資格的美股，建議放寬產業或關閉嚴格篩選</td></tr>` : ''}
             </tbody>
           </table>
         </div>
@@ -1302,6 +1416,7 @@ export class GoodStockUI {
               <div class="m-stock-detail">
                 <div style="grid-column:span 2; font-size:12px;">${s.name}（${s.sector}）— ${s.sop.summaryReason}</div>
                 <div><span class="text-muted">年度變化：</span>${this._renderDeltaBadge(s.sop.deltaYoY, '年 ')}</div>
+                <div><span class="text-muted">類晨星公允價：</span><b class="font-mono">${s.fairValueModel?.applicable ? `$${fmtFixed(s.fairValueModel.fairValue, 1)} (${s.fairValueModel.stars}★)` : '不適用 DCF'}</b></div>
                 <div><span class="text-muted">Rule of 40：</span><b class="font-mono">${fmtFixed(s.ruleOf40, 1, '%')}</b></div>
                 <div><span class="text-muted">Fwd PE / PEG：</span><b class="font-mono">${fmtFixed(s.forwardPe, 1)} / ${fmtFixed(s.pegRatio, 2)}</b></div>
                 <div><span class="text-muted">下次財報：</span><b class="font-mono">${s.nextEarningsDate || '—'}</b></div>
@@ -1322,6 +1437,7 @@ export class GoodStockUI {
     const sop = GoodStockCore.runFourStepSop(state, {
       style: this.sopStyle,
       requireMomentum: this.sopRequireMomentum,
+      onlyUndervalued: this.sopOnlyUndervalued,
       limit: 20
     });
     this.lastScreenerCodes = sop.items.map((s) => s.code);
@@ -1392,10 +1508,16 @@ export class GoodStockUI {
             ${styleBtn('inflection', '🔥 轉機拐點', '評分剛翻紅 / 季增轉強')}
             ${styleBtn('defensive', '🛡️ 穩健防禦', '六大≥3.2 ＋ 合理本益比')}
           </div>
-          <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; padding:6px 10px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
-            <input type="checkbox" id="sop-req-momentum" ${this.sopRequireMomentum ? 'checked' : ''} />
-            <span><strong>Step 3 嚴格模式：</strong>只顯示技術面或法人籌碼同步轉強</span>
-          </label>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; padding:6px 10px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
+              <input type="checkbox" id="sop-req-momentum" ${this.sopRequireMomentum ? 'checked' : ''} />
+              <span><strong>Step 3 嚴格模式：</strong>技術面或法人籌碼轉強</span>
+            </label>
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; padding:6px 10px; background:var(--bg-subtle); border:1px solid var(--border-color); border-radius:8px;">
+              <input type="checkbox" id="sop-only-undervalued" ${this.sopOnlyUndervalued ? 'checked' : ''} />
+              <span>💎 只看低估 (4~5★)</span>
+            </label>
+          </div>
         </div>
       </div>
 
@@ -1423,6 +1545,7 @@ export class GoodStockUI {
                   <th style="width:48px;">排名</th>
                   <th>代號 / 名稱</th>
                   <th style="text-align:right;">SOP 評分</th>
+                  <th style="text-align:right;">台股公允價 (安全邊際)</th>
                   <th style="text-align:right;">現價 / PE</th>
                   <th>入選理由（基本面 × 動能 × 籌碼）</th>
                   <th>Step 4 估值建議</th>
@@ -1439,6 +1562,14 @@ export class GoodStockUI {
                     </td>
                     <td class="font-mono" style="text-align:right;">
                       <span class="pill" style="background:rgba(16,185,129,0.18); color:var(--accent-emerald); font-weight:700;">${s.sopScore} 分</span>
+                    </td>
+                    <td class="font-mono" style="text-align:right; white-space:nowrap;">
+                      ${s.fairValueModel?.applicable ? `
+                        <div style="font-weight:700;">$${fmtNum(s.fairValueModel.fairValue, 1)} <span class="pill ${s.fairValueModel.starMeta?.tone === 'emerald' ? 'pill-emerald' : s.fairValueModel.starMeta?.tone === 'rose' ? 'pill-rose' : s.fairValueModel.starMeta?.tone === 'amber' ? 'pill-amber' : 'pill-blue'}" style="font-size:9.5px; padding:1px 5px;">${s.fairValueModel.stars}★</span></div>
+                        <div class="${s.fairValueModel.marginOfSafetyPct >= 5 ? 'text-emerald' : s.fairValueModel.marginOfSafetyPct < -15 ? 'text-rose' : 'text-muted'}" style="font-size:10.5px;">
+                          ${s.fairValueModel.marginOfSafetyPct >= 0 ? `折價 ${s.fairValueModel.marginOfSafetyPct.toFixed(0)}%` : `溢價 ${Math.abs(s.fairValueModel.marginOfSafetyPct).toFixed(0)}%`} · ${s.fairValueModel.modelType}
+                        </div>
+                      ` : `<span class="text-muted" style="font-size:11px;">${s.fairValueModel?.modelType || '不適用'}</span>`}
                     </td>
                     <td class="font-mono" style="text-align:right;">
                       <div style="font-weight:700;">$${fmtNum(s.price, 1)}</div>
@@ -1895,6 +2026,44 @@ export class GoodStockUI {
     `;
   }
 
+  _renderTwFairValueBanner(stock) {
+    const fv = GoodStockCore.estimateTwFairValue(stock);
+    if (!fv) return '';
+    const starPillCls = fv.starMeta?.tone === 'emerald' ? 'pill-emerald'
+      : fv.starMeta?.tone === 'rose' ? 'pill-rose'
+        : fv.starMeta?.tone === 'amber' ? 'pill-amber'
+          : fv.starMeta?.tone === 'blue' ? 'pill-blue' : '';
+    const mosTxt = fv.applicable && isFiniteNum(fv.marginOfSafetyPct)
+      ? (fv.marginOfSafetyPct >= 0
+        ? `折價 ${fv.marginOfSafetyPct.toFixed(1)}%（安全邊際佳）`
+        : `溢價 ${Math.abs(fv.marginOfSafetyPct).toFixed(1)}%（高於公允價）`)
+      : fv.reason;
+
+    const cycleBanner = fv.cycleAlert ? `
+      <div style="margin-top:8px; padding:7px 10px; border-radius:7px; border:1px solid ${fv.cycleAlert.tone === 'rose' ? 'var(--accent-rose)' : fv.cycleAlert.tone === 'emerald' ? 'var(--accent-emerald)' : 'var(--accent-amber)'}; background:${fv.cycleAlert.tone === 'rose' ? 'rgba(244,63,94,0.08)' : fv.cycleAlert.tone === 'emerald' ? 'rgba(16,185,129,0.08)' : 'rgba(245,158,11,0.08)'}; font-size:12px;">
+        <strong>${fv.cycleAlert.label}</strong>：${fv.cycleAlert.advice}
+      </div>
+    ` : '';
+
+    return `
+      <div id="tw-fair-value-card" style="margin-top:10px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+            <span style="font-size:12px; font-weight:700;">💎 台股產業分流公允價</span>
+            <span class="pill" style="font-size:11px;">${fv.modelType}</span>
+            ${fv.applicable ? `
+              <span class="font-mono" style="font-size:16px; font-weight:800; color:var(--accent-blue);">$${fmtNum(fv.fairValue, 1)}</span>
+              <span class="pill ${starPillCls}" style="font-size:11px; font-weight:700;">${fv.starMeta.label} ${fv.starMeta.short}</span>
+            ` : `<span class="text-muted" style="font-size:12px;">不適用</span>`}
+          </div>
+          <div class="text-muted" style="font-size:11.5px;">${mosTxt}</div>
+        </div>
+        <div class="text-muted" style="font-size:11.5px; margin-top:4px;">${fv.reason}</div>
+        ${cycleBanner}
+      </div>
+    `;
+  }
+
   _renderStockInfoMain(state, universe) {
     const stock = universe.find((s) => s.code === this.selectedCode || s.name === this.selectedCode) || universe[0];
     const q8 = (stock.quarters || []).slice(-8);
@@ -1971,6 +2140,7 @@ export class GoodStockUI {
         </div>
 
         ${this._renderTradeActionBar(stock)}
+        ${this._renderTwFairValueBanner(stock)}
 
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; margin-top:12px; padding-top:12px; border-top:1px solid var(--border-color);">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -3003,6 +3173,36 @@ export class GoodStockUI {
         rerender();
       });
     }
+    const usUndervalCheck = container.querySelector('#us-sop-only-undervalued');
+    if (usUndervalCheck) {
+      usUndervalCheck.addEventListener('change', (e) => {
+        this.usSopOnlyUndervalued = Boolean(e.target.checked);
+        rerender();
+      });
+    }
+    const bindUsFvInput = (sel, field, isNum = true) => {
+      const el = container.querySelector(sel);
+      if (el) {
+        el.addEventListener('change', (e) => {
+          const code = el.getAttribute('data-us-fv-code');
+          if (!code) return;
+          const prev = this.usFvOverrides[code] || {};
+          this.usFvOverrides[code] = { ...prev, [field]: isNum ? Number(e.target.value) : e.target.value };
+          rerender();
+        });
+      }
+    };
+    bindUsFvInput('#us-fv-moat', 'moat', false);
+    bindUsFvInput('#us-fv-growth', 'growthRatePct', true);
+    bindUsFvInput('#us-fv-wacc', 'discountRatePct', true);
+    const usFvReset = container.querySelector('#btn-us-fv-reset');
+    if (usFvReset) {
+      usFvReset.addEventListener('click', () => {
+        const code = usFvReset.getAttribute('data-us-fv-code');
+        if (code) delete this.usFvOverrides[code];
+        rerender();
+      });
+    }
     const usRedCheck = container.querySelector('#us-sop-exclude-red');
     if (usRedCheck) {
       usRedCheck.addEventListener('change', (e) => {
@@ -3147,6 +3347,13 @@ export class GoodStockUI {
     if (sopMomCheck) {
       sopMomCheck.addEventListener('change', (e) => {
         this.sopRequireMomentum = Boolean(e.target.checked);
+        rerender();
+      });
+    }
+    const sopUndervalCheck = container.querySelector('#sop-only-undervalued');
+    if (sopUndervalCheck) {
+      sopUndervalCheck.addEventListener('change', (e) => {
+        this.sopOnlyUndervalued = Boolean(e.target.checked);
         rerender();
       });
     }

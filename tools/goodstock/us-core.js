@@ -1,13 +1,13 @@
 /**
- * GoodStock US SOP Core Engine v2 (Completely isolated from Taiwan stock data)
+ * GoodStock US SOP Core Engine v3 (Completely isolated from Taiwan stock data)
  * - Reads tools/goodstock/us-universe-index.json (S&P 500 + Nasdaq 100)
  * - No hardcoded seed/hot-stock fallback: missing index renders empty state cleanly
  * - Step 0: US Market Regime (SPY, QQQ, VIX, US10Y)
  * - Step 1: Health Color Landmine Gatekeeper (exclude RED light + small cap < $2B)
- * - Step 2: 5-Dimension Annual Financial Health (0-5, missing=null) & YoY Change
+ * - Step 2: 5-Dimension Annual Financial Health (0-35 pts) & YoY Change
  *           Styles: compounder (複利長牛) / improving (體質轉強拐點) / growth (暴風成長 SEPA/40法則)
- * - Step 3: Trend (200MA/50MA) & Relative Strength (RS vs SPY)
- * - Step 4: Entry Guardrails (50MA Overextension Check + 7-Day Earnings Radar) + Unlimited Focus List
+ * - Step 3: Morningstar-Style 3-Stage DCF Fair Value & Margin of Safety (0-25 pts, 1-5 Stars)
+ * - Step 4: Trend (200MA/50MA) & Relative Strength (0-25 pts) + Entry Guardrails (0-15 pts: 50MA + 7D Earnings + 1★ Overvaluation Gate)
  */
 
 import { agentBridge } from '../../core/agent-bridge.js';
@@ -35,6 +35,225 @@ export const HEALTH_META = {
   RED: { key: 'RED', label: '🔴 紅燈', short: '紅', tone: 'rose', desc: '踩到財務紅線（負債過重、付息吃力或連兩年 FCF 為負）' },
   GRAY: { key: 'GRAY', label: '⚪ 灰燈', short: '灰', tone: 'muted', desc: '年報資料不足，無法判定財務健康色' }
 };
+
+export const MOAT_META = {
+  WIDE: { key: 'WIDE', label: '🏰 寬護城河', short: '寬', fadeYears: 10, baseWaccPct: 8.5, desc: '高 ROIC + 青燈體質，競爭優勢可維持 10 年以上衰退期' },
+  NARROW: { key: 'NARROW', label: '🛡️ 窄護城河', short: '窄', fadeYears: 5, baseWaccPct: 9.5, desc: '穩健獲利與資本回報，具備 5 年競爭優勢衰退期' },
+  NONE: { key: 'NONE', label: '🧱 無護城河', short: '無', fadeYears: 2, baseWaccPct: 10.5, desc: '競爭門檻較低或體質偏弱，僅給予 2 年衰退過渡期' }
+};
+
+export const STAR_META = {
+  5: { stars: 5, label: '★★★★★', short: '5★ 大幅低估', tone: 'emerald', score: 25, desc: '折價 ≥ 20%（P/FV ≤ 0.80），安全邊際極佳' },
+  4: { stars: 4, label: '★★★★☆', short: '4★ 低估具邊際', tone: 'emerald', score: 20, desc: '折價 5% ~ 20%（P/FV 0.80~0.95），具進場安全邊際' },
+  3: { stars: 3, label: '★★★☆☆', short: '3★ 合理價', tone: 'blue', score: 13, desc: '合理區間（P/FV 0.95~1.15），視趨勢與成長性佈局' },
+  2: { stars: 2, label: '★★☆☆☆', short: '2★ 估值偏貴', tone: 'amber', score: 6, desc: '溢價 15% ~ 35%（P/FV 1.15~1.35），安全邊際偏薄' },
+  1: { stars: 1, label: '★☆☆☆☆', short: '1★ 嚴重高估', tone: 'rose', score: 0, desc: '溢價 > 35%（P/FV > 1.35），追高套牢風險高' }
+};
+
+function isFinancialStock(stock) {
+  const sec = String(stock?.sector || '');
+  const ind = String(stock?.industry || '');
+  return /financial/i.test(sec) || /bank|insurance|capital markets|credit services|asset management/i.test(ind);
+}
+
+/**
+ * Auto-infer Economic Moat (WIDE / NARROW / NONE) from ROIC/ROE, operating margin, and 5-dim finHealth.
+ */
+export function inferEconomicMoat(stock, fh = null) {
+  const health = fh || (stock?.finHealth && stock.finHealth.dims ? stock.finHealth : buildFallbackFinHealth(stock || {}));
+  const roic = toNum(health.roicPct);
+  const roe = toNum(stock?.roePct);
+  const opM = toNum(stock?.operatingMarginPct);
+  const avgScore = toNum(health.avgScore);
+  const healthColor = HEALTH_META[health.healthColor] ? health.healthColor : 'GRAY';
+
+  const highReturn = (roic !== null && roic >= 18) || (roic === null && roe !== null && roe >= 25);
+  const decentReturn = (roic !== null && roic >= 10) || (roic === null && roe !== null && roe >= 14);
+
+  if (highReturn && healthColor === 'GREEN' && ((avgScore !== null && avgScore >= 3.5) || (opM !== null && opM >= 20))) {
+    return MOAT_META.WIDE;
+  }
+  if (decentReturn && healthColor !== 'RED' && ((avgScore !== null && avgScore >= 2.6) || (opM !== null && opM >= 10))) {
+    return MOAT_META.NARROW;
+  }
+  return MOAT_META.NONE;
+}
+
+/**
+ * Morningstar-Style 3-Stage DCF Fair Value Engine (Pure function, zero DOM dependency)
+ * - Stage 1 (Years 1-5): Conservative blended growth rate (capped at 25%)
+ * - Stage 2 (Fade period): Linear fade from g1 to terminal growth (length determined by Economic Moat)
+ * - Stage 3 (Perpetuity): Terminal Value at 2.5% perpetual growth discounted by WACC/Ke
+ * - Graceful degradation: Financials or FCF <= 0 return applicable: false (PE/PEG fallback)
+ */
+export function estimateMorningstarFairValue(stock, overrides = {}) {
+  const fh = stock?.finHealth && stock.finHealth.dims ? stock.finHealth : buildFallbackFinHealth(stock || {});
+  const inferredMoat = inferEconomicMoat(stock, fh);
+  const moatKey = MOAT_META[String(overrides.moat || '').toUpperCase()]
+    ? String(overrides.moat).toUpperCase()
+    : inferredMoat.key;
+  const moat = MOAT_META[moatKey];
+
+  const price = toNum(stock?.price);
+  const mcapB = toNum(stock?.marketCapB);
+  const fcfB = toNum(stock?.freeCashflowB);
+  const d2e = toNum(stock?.debtToEquity);
+
+  // Leverage risk premium (+0.5% if D/E > 1.5, +1.0% if D/E > 2.5)
+  const leverageAdj = (d2e !== null && d2e > 2.5) ? 1.0 : (d2e !== null && d2e > 1.5 ? 0.5 : 0);
+  const defaultWaccPct = Math.round((moat.baseWaccPct + leverageAdj) * 10) / 10;
+  const waccPct = clamp(toNum(overrides.discountRatePct) ?? defaultWaccPct, 5.5, 16.0);
+  const terminalGrowthPct = clamp(toNum(overrides.terminalGrowthPct) ?? 2.5, 0.5, 4.0);
+  const stage1Years = 5;
+  const fadeYears = Math.round(clamp(toNum(overrides.fadeYears) ?? moat.fadeYears, 0, 15));
+
+  // Derive conservative Stage 1 growth rate from multi-year annual history + TTM revenue growth + buybacks
+  const revG = toNum(stock?.revenueGrowthPct);
+  const histRevs = Array.isArray(fh.yearlyHistory)
+    ? fh.yearlyHistory.map((y) => toNum(y?.revYoYPct)).filter((v) => v !== null)
+    : [];
+  const histAvgRev = histRevs.length ? (histRevs.reduce((a, b) => a + b, 0) / histRevs.length) : null;
+  let blendedRevG = null;
+  if (histAvgRev !== null && revG !== null) {
+    blendedRevG = histAvgRev * 0.6 + revG * 0.4;
+  } else if (histAvgRev !== null) {
+    blendedRevG = histAvgRev;
+  } else if (revG !== null) {
+    blendedRevG = revG;
+  } else {
+    blendedRevG = 5.0;
+  }
+  const sharesYoY = toNum(fh.sharesYoYPct);
+  const buybackBoost = (sharesYoY !== null && sharesYoY < 0) ? clamp(-sharesYoY, 0, 3.0) : 0;
+  const rawGrowthPct = blendedRevG + buybackBoost;
+  const defaultGrowthPct = Math.round(clamp(rawGrowthPct, -5.0, 25.0) * 10) / 10;
+  const growthRatePct = clamp(toNum(overrides.growthRatePct) ?? defaultGrowthPct, -10.0, 35.0);
+
+  const baseAssumptions = {
+    moat: moat.key,
+    inferredMoat: inferredMoat.key,
+    stage1Years,
+    fadeYears,
+    growthRatePct: Math.round(growthRatePct * 10) / 10,
+    defaultGrowthPct,
+    growthCapped: rawGrowthPct > 25.0 && overrides.growthRatePct === undefined,
+    discountRatePct: Math.round(waccPct * 10) / 10,
+    defaultWaccPct,
+    terminalGrowthPct: Math.round(terminalGrowthPct * 10) / 10
+  };
+
+  if (isFinancialStock(stock)) {
+    return {
+      applicable: false,
+      method: 'PE_FALLBACK',
+      reason: '金融/保險業自由現金流受存放款影響，不適用 FCF 折現（改以 PE/PEG 輔助）',
+      fairValue: null,
+      priceToFairValue: null,
+      marginOfSafetyPct: null,
+      upsidePct: null,
+      stars: null,
+      starMeta: null,
+      moat,
+      fcfPerShare: null,
+      assumptions: baseAssumptions
+    };
+  }
+
+  if (price === null || price <= 0 || mcapB === null || mcapB <= 0 || fcfB === null || fcfB <= 0) {
+    const reason = fcfB !== null && fcfB <= 0
+      ? `最新自由現金流為負 (${fcfB.toFixed(2)}B)，不適用 DCF（改以 PE/PEG 輔助）`
+      : '缺少自由現金流或市值資料，不適用 DCF（改以 PE/PEG 輔助）';
+    return {
+      applicable: false,
+      method: 'PE_FALLBACK',
+      reason,
+      fairValue: null,
+      priceToFairValue: null,
+      marginOfSafetyPct: null,
+      upsidePct: null,
+      stars: null,
+      starMeta: null,
+      moat,
+      fcfPerShare: null,
+      assumptions: baseAssumptions
+    };
+  }
+
+  const sharesB = mcapB / price;
+  const fcf0 = fcfB / sharesB; // Free Cash Flow per share (USD)
+  const r = Math.max(waccPct / 100, (terminalGrowthPct / 100) + 0.02);
+  const g1 = growthRatePct / 100;
+  const gTerm = terminalGrowthPct / 100;
+
+  let pvStage1 = 0;
+  let fcf = fcf0;
+  for (let t = 1; t <= stage1Years; t += 1) {
+    fcf *= (1 + g1);
+    pvStage1 += fcf / Math.pow(1 + r, t);
+  }
+
+  let pvStage2 = 0;
+  for (let k = 1; k <= fadeYears; k += 1) {
+    const t = stage1Years + k;
+    const gFade = g1 - ((g1 - gTerm) * (k / (fadeYears + 1)));
+    fcf *= (1 + gFade);
+    pvStage2 += fcf / Math.pow(1 + r, t);
+  }
+
+  const totalExplicitYears = stage1Years + fadeYears;
+  const terminalValue = (fcf * (1 + gTerm)) / (r - gTerm);
+  const pvTerminal = terminalValue / Math.pow(1 + r, totalExplicitYears);
+
+  const fairValueRaw = pvStage1 + pvStage2 + pvTerminal;
+  if (!Number.isFinite(fairValueRaw) || fairValueRaw <= 0) {
+    return {
+      applicable: false,
+      method: 'PE_FALLBACK',
+      reason: '折現參數導致公允價無效，改以 PE/PEG 輔助',
+      fairValue: null,
+      priceToFairValue: null,
+      marginOfSafetyPct: null,
+      upsidePct: null,
+      stars: null,
+      starMeta: null,
+      moat,
+      fcfPerShare: Math.round(fcf0 * 100) / 100,
+      assumptions: baseAssumptions
+    };
+  }
+
+  const fairValue = Math.round(fairValueRaw * 100) / 100;
+  const priceToFairValue = Math.round((price / fairValue) * 100) / 100;
+  const marginOfSafetyPct = Math.round(((fairValue - price) / fairValue) * 1000) / 10;
+  const upsidePct = Math.round(((fairValue - price) / price) * 1000) / 10;
+
+  const stars = priceToFairValue <= 0.80 ? 5
+    : priceToFairValue <= 0.95 ? 4
+      : priceToFairValue <= 1.15 ? 3
+        : priceToFairValue <= 1.35 ? 2
+          : 1;
+  const starMeta = STAR_META[stars];
+
+  return {
+    applicable: true,
+    method: 'DCF_3STAGE',
+    reason: `${moat.label} · 5年成長 ${baseAssumptions.growthRatePct}% → ${fadeYears}年衰退 → 永續 ${baseAssumptions.terminalGrowthPct}% (WACC ${baseAssumptions.discountRatePct}%)`,
+    fairValue,
+    priceToFairValue,
+    marginOfSafetyPct,
+    upsidePct,
+    stars,
+    starMeta,
+    moat,
+    fcfPerShare: Math.round(fcf0 * 100) / 100,
+    pvBreakdown: {
+      stage1Pct: Math.round((pvStage1 / fairValueRaw) * 100),
+      stage2Pct: Math.round((pvStage2 / fairValueRaw) * 100),
+      terminalPct: Math.round((pvTerminal / fairValueRaw) * 100)
+    },
+    assumptions: baseAssumptions
+  };
+}
 
 export const US_SOP_STYLES = {
   compounder: {
@@ -309,6 +528,16 @@ export const UsGoodStockCore = {
     };
   },
 
+  getRawStocks() {
+    return this._universeIndex?.stocks || [];
+  },
+
+  estimateFairValue(stockOrCode, overrides = {}) {
+    const stock = typeof stockOrCode === 'string' ? this.findStockInUniverse(stockOrCode) : stockOrCode;
+    if (!stock) return null;
+    return estimateMorningstarFairValue(stock, overrides);
+  },
+
   getSectors() {
     const stocks = this._universeIndex?.stocks || [];
     const set = new Set();
@@ -365,15 +594,15 @@ export const UsGoodStockCore = {
     }
     const passStep1 = landmineReasons.length === 0;
 
-    // Step 2: 5-Dim Financial Health & YoY Change Score (0..45) & Gate
-    let fundScore = 0;
+    // Step 2: 5-Dim Financial Health & YoY Change Score (0..35) & Gate
+    let rawFund45 = 0;
     let passStep2 = false;
     const baseAvgPts = avgScore !== null ? clamp((avgScore / 5.0) * 28, 0, 28) : 12;
     const healthBonus = healthColor === 'GREEN' ? 8 : (healthColor === 'YELLOW' ? 4 : 0);
 
     if (styleKey === 'compounder') {
       const capBonus = dCap !== null ? clamp((dCap / 5.0) * 9, 0, 9) : 3;
-      fundScore = clamp(baseAvgPts + healthBonus + capBonus, 0, 45);
+      rawFund45 = clamp(baseAvgPts + healthBonus + capBonus, 0, 45);
       passStep2 = passStep1 &&
         (avgScore !== null && avgScore >= cfg.minAvgScore) &&
         (healthColor === 'GREEN' || (healthColor === 'YELLOW' && avgScore >= 3.8)) &&
@@ -381,7 +610,7 @@ export const UsGoodStockCore = {
     } else if (styleKey === 'improving') {
       const deltaBonus = deltaYoY !== null ? clamp(((deltaYoY + 0.2) / 1.2) * 14, 0, 14) : (revG !== null && revG >= 15 ? 7 : 3);
       const upgradeBonus = isHealthUpgraded ? 5 : 0;
-      fundScore = clamp((baseAvgPts * 0.85) + (healthBonus * 0.5) + deltaBonus + upgradeBonus, 0, 45);
+      rawFund45 = clamp((baseAvgPts * 0.85) + (healthBonus * 0.5) + deltaBonus + upgradeBonus, 0, 45);
       if (fh.isFallbackSnapshot) {
         // Fallback when 4Y history hasn't been fetched yet: use quarterly rev/eps growth
         passStep2 = passStep1 && ((revG !== null && revG >= 12) || (epsG !== null && epsG >= 15));
@@ -396,50 +625,68 @@ export const UsGoodStockCore = {
       const growPts = dGrow !== null ? clamp((dGrow / 5.0) * 14, 0, 14) : 4;
       const r40Pts = r40 !== null ? clamp((r40 / 60) * 12, 0, 12) : 4;
       const revPts = revG !== null ? clamp(((revG + 5) / 35) * 11, 0, 11) : 4;
-      fundScore = clamp(growPts + r40Pts + revPts + healthBonus, 0, 45);
+      rawFund45 = clamp(growPts + r40Pts + revPts + healthBonus, 0, 45);
       passStep2 = passStep1 && (
         (dGrow !== null && dGrow >= 3.5) ||
         (revG !== null && revG >= 15) ||
         (r40 !== null && r40 >= 40)
       );
     }
+    const fundScore = Math.round(clamp((rawFund45 / 45) * 35, 0, 35) * 10) / 10;
 
-    // Step 3: Trend & RS Score (0..35) & Gate
-    let trendScore = 0;
-    if (maBull) trendScore += 15;
-    else if (above50 && above200) trendScore += 11;
-    else if (above200) trendScore += 6;
-    else if (above50) trendScore += 4;
-    if (rs !== null) {
-      trendScore += clamp((rs / 99) * 20, 0, 20);
+    // Step 3A: Morningstar-Style 3-Stage DCF Fair Value & Safety Margin Score (0..25)
+    const fairValueModel = estimateMorningstarFairValue(stock, opts.fairValueOverrides || {});
+    let fairValueScore = 0;
+    if (fairValueModel.applicable && fairValueModel.starMeta) {
+      fairValueScore = fairValueModel.starMeta.score; // 5★=25, 4★=20, 3★=13, 2★=6, 1★=0
+    } else {
+      // Smooth PE/PEG fallback for Financials or negative-FCF stocks (capped at 15 pts)
+      if (peg !== null && peg > 0) {
+        if (peg <= 1.2) fairValueScore = 15;
+        else if (peg <= 2.0) fairValueScore = 11;
+        else if (peg <= 3.0) fairValueScore = 7;
+        else fairValueScore = 2;
+      } else if (fwdPe !== null && fwdPe > 0) {
+        if (fwdPe <= 18) fairValueScore = 14;
+        else if (fwdPe <= 28) fairValueScore = 10;
+        else if (fwdPe <= 45) fairValueScore = 6;
+        else fairValueScore = 2;
+      } else {
+        fairValueScore = 8;
+      }
     }
+    const isSeverelyOvervalued = Boolean(fairValueModel.applicable && fairValueModel.stars === 1);
+
+    // Step 3B: Trend & RS Score (0..25) & Gate
+    let rawTrend35 = 0;
+    if (maBull) rawTrend35 += 15;
+    else if (above50 && above200) rawTrend35 += 11;
+    else if (above200) rawTrend35 += 6;
+    else if (above50) rawTrend35 += 4;
+    if (rs !== null) {
+      rawTrend35 += clamp((rs / 99) * 20, 0, 20);
+    }
+    const trendScore = Math.round(clamp((rawTrend35 / 35) * 25, 0, 25) * 10) / 10;
     const passStep3 = passStep2 && above200 && (rs === null || rs >= cfg.minRs);
 
-    // Step 4: Valuation & Practical Guardrails (0..20)
-    let valScore = 8;
-    if (peg !== null && peg > 0) {
-      if (peg <= 1.2) valScore += 7;
-      else if (peg <= 2.0) valScore += 4;
-      else if (peg > 3.5) valScore -= 4;
-    } else if (fwdPe !== null && fwdPe > 0) {
-      if (fwdPe <= 22) valScore += 6;
-      else if (fwdPe <= 35) valScore += 3;
-      else if (fwdPe > 60) valScore -= 3;
-    }
-
+    // Step 4: Entry Guardrails & Risk Control Score (0..15)
     const isHealthyZone = dist50 !== null && dist50 >= -3 && dist50 <= 12;
     const isWarmZone = dist50 !== null && dist50 > 12 && dist50 <= 20;
     const isOverextended = dist50 !== null && dist50 > 20;
-    if (isHealthyZone) valScore += 5;
-    else if (isWarmZone) valScore += 1;
-    else if (isOverextended) valScore -= 6;
-    valScore = clamp(valScore, 0, 20);
 
     const refIso = refDateIso || stock.asOfDate || new Date().toISOString().slice(0, 10);
     const daysToEarnings = daysBetweenIso(refIso, stock.nextEarningsDate);
     const isEarningsSoon = daysToEarnings !== null && daysToEarnings >= 0 && daysToEarnings <= 7;
 
-    const totalScore = Math.round(clamp(fundScore + trendScore + valScore, 0, 100) * 10) / 10;
+    let guardScore = 8;
+    if (isHealthyZone) guardScore += 7;
+    else if (isWarmZone) guardScore += 2;
+    else if (isOverextended) guardScore -= 6;
+    if (isEarningsSoon) guardScore -= 4;
+    if (isSeverelyOvervalued) guardScore -= 5;
+    guardScore = clamp(guardScore, 0, 15);
+
+    const totalScore = Math.round(clamp(fundScore + fairValueScore + trendScore + guardScore, 0, 100) * 10) / 10;
 
     let actionTag;
     if (isEarningsSoon) {
@@ -456,12 +703,20 @@ export const UsGoodStockCore = {
         tone: 'rose',
         summary: `現價距 50MA +${dist50.toFixed(1)}% (>20%)，追高風險大，建議等拉回 50MA 附近`
       };
+    } else if (isSeverelyOvervalued) {
+      const premPct = fairValueModel.priceToFairValue ? Math.round((fairValueModel.priceToFairValue - 1) * 100) : 35;
+      actionTag = {
+        key: 'OVERVALUED',
+        label: '🟠 估值偏貴、等回測',
+        tone: 'rose',
+        summary: `現價較類晨星公允價 ($${fairValueModel.fairValue?.toFixed(2)}) 溢價 +${premPct}% (1★)，安全邊際不足，建議等回測`
+      };
     } else if (passStep3 && isHealthyZone && maBull && totalScore >= 65) {
       actionTag = {
         key: 'PRIORITY_BUY',
         label: '🟢 優先關注',
         tone: 'emerald',
-        summary: `財報 ${avgScore !== null ? avgScore.toFixed(1) : '—'} 分 (${healthMeta.short}燈) + 多頭排列 + RS ${rs ?? '—'} + 健康買點`
+        summary: `財報 ${avgScore !== null ? avgScore.toFixed(1) : '—'} 分 (${healthMeta.short}燈) + ${fairValueModel.applicable ? `${fairValueModel.stars}★公允價` : 'PE估值合格'} + 多頭排列 + RS ${rs ?? '—'}`
       };
     } else if (passStep3 && above50 && (dist50 === null || dist50 <= 15) && totalScore >= 55) {
       actionTag = {
@@ -485,6 +740,7 @@ export const UsGoodStockCore = {
       above200 &&
       !isEarningsSoon &&
       !isOverextended &&
+      !isSeverelyOvervalued &&
       (dist50 === null || (dist50 >= -5 && dist50 <= 15)) &&
       totalScore >= 60
     );
@@ -493,6 +749,12 @@ export const UsGoodStockCore = {
     if (avgScore !== null) {
       const deltaTxt = deltaYoY !== null ? ` (${deltaYoY >= 0 ? '▲+' : '▼'}${deltaYoY.toFixed(2)})` : '';
       reasonParts.push(`體質 ${avgScore.toFixed(1)}/5${deltaTxt}`);
+    }
+    if (fairValueModel.applicable) {
+      const mosTxt = fairValueModel.marginOfSafetyPct >= 0
+        ? `折價 ${fairValueModel.marginOfSafetyPct.toFixed(0)}%`
+        : `溢價 ${Math.abs(fairValueModel.marginOfSafetyPct).toFixed(0)}%`;
+      reasonParts.push(`${fairValueModel.stars}★公允 $${fairValueModel.fairValue.toFixed(0)} (${mosTxt})`);
     }
     if (isHealthUpgraded) reasonParts.push(`健康色升級 ${HEALTH_META[prevHealthColor].short}→${healthMeta.short}`);
     if (revG !== null) reasonParts.push(`營收 ${revG >= 0 ? '+' : ''}${revG.toFixed(0)}%`);
@@ -506,6 +768,7 @@ export const UsGoodStockCore = {
     return {
       ...stock,
       finHealth: fh,
+      fairValueModel,
       sop: {
         style: styleKey,
         healthColor,
@@ -521,14 +784,16 @@ export const UsGoodStockCore = {
         isActionableFocus,
         isHealthyZone,
         isOverextended,
+        isSeverelyOvervalued,
         isEarningsSoon,
         daysToEarnings,
         landmineReasons,
         totalScore,
         dimensions: {
           fundamental: Math.round(fundScore),
+          fairValue: Math.round(fairValueScore),
           trendRs: Math.round(trendScore),
-          valuationGuard: Math.round(valScore)
+          valuationGuard: Math.round(guardScore)
         },
         actionTag,
         summaryReason: reasonParts.join(' · ') || '基本面與趨勢追蹤中'
@@ -545,6 +810,8 @@ export const UsGoodStockCore = {
     const sectorFilter = options.sector || 'ALL';
     const healthFilter = options.healthFilter || 'ALL'; // 'ALL' | 'GREEN' | 'YELLOW'
     const onlyImproving = Boolean(options.onlyImproving);
+    const onlyUndervalued = Boolean(options.onlyUndervalued);
+    const minStars = toNum(options.minStars) || (onlyUndervalued ? 4 : 0);
     const excludeRed = options.excludeRed !== false;
     const strictTrend = options.strictTrend !== false;
     const onlyFocus = Boolean(options.onlyFocus);
@@ -577,6 +844,7 @@ export const UsGoodStockCore = {
       const ev = this.evaluateStock(s, styleKey, refDate, { excludeRed });
       if (healthFilter !== 'ALL' && ev.sop.healthColor !== healthFilter) continue;
       if (onlyImproving && !ev.sop.isImproving) continue;
+      if (minStars > 0 && (!ev.fairValueModel?.applicable || (ev.fairValueModel.stars || 0) < minStars)) continue;
 
       if (ev.sop.passStep1) step1Safe += 1;
       if (ev.sop.passStep2) step2Fundamental += 1;
@@ -629,7 +897,7 @@ export const UsGoodStockCore = {
 
 // Register isolated headless module for AI Agent & CLI
 agentBridge.registerModule('goodstock-us', {
-  description: '好股價美股選股 SOP v2 (S&P 500 + Nasdaq 100)：獨立美股資料、Step 0 大環境、Step 1 健康色排雷、Step 2 五維年報體質與年度變化、Step 3 RS 趨勢與 Step 4 進場護欄',
+  description: '好股價美股選股 SOP v3 (S&P 500 + Nasdaq 100)：獨立美股資料、Step 0 大環境、Step 1 健康色排雷、Step 2 五維年報體質、Step 3 類晨星公允價(3-Stage DCF)與 RS 趨勢、Step 4 進場護欄',
   actions: {
     runUsSop: (_state, params) => {
       const res = UsGoodStockCore.runUsSop(params || {});
@@ -639,11 +907,19 @@ agentBridge.registerModule('goodstock-us', {
         sector: s.sector,
         price: s.price,
         totalScore: s.sop.totalScore,
+        scoreBreakdown: s.sop.dimensions,
         healthColor: s.sop.healthColor,
         prevHealthColor: s.sop.prevHealthColor,
         finAvgScore: s.sop.avgScore,
         finDeltaYoY: s.sop.deltaYoY,
         finDims: s.finHealth?.dims || null,
+        dcfApplicable: Boolean(s.fairValueModel?.applicable),
+        fairValue: s.fairValueModel?.fairValue ?? null,
+        priceToFairValue: s.fairValueModel?.priceToFairValue ?? null,
+        marginOfSafetyPct: s.fairValueModel?.marginOfSafetyPct ?? null,
+        upsidePct: s.fairValueModel?.upsidePct ?? null,
+        stars: s.fairValueModel?.stars ?? null,
+        moat: s.fairValueModel?.moat?.key ?? null,
         rsRating: s.rsRating,
         distMa50Pct: s.distMa50Pct,
         revenueGrowthPct: s.revenueGrowthPct,
@@ -666,6 +942,39 @@ agentBridge.registerModule('goodstock-us', {
         focusItems: res.focusItems.map(mapItem),
         itemsCount: res.items.length,
         items: res.items.map(mapItem)
+      };
+    },
+    estimateFairValue: (_state, params) => {
+      const codes = Array.isArray(params?.tickers)
+        ? params.tickers
+        : (params?.code ? [params.code] : []);
+      if (!codes.length) {
+        return { error: 'Please provide code or tickers[]' };
+      }
+      const overrides = {
+        moat: params?.moat,
+        growthRatePct: params?.growthRatePct,
+        discountRatePct: params?.discountRatePct,
+        terminalGrowthPct: params?.terminalGrowthPct,
+        fadeYears: params?.fadeYears
+      };
+      const results = codes.map((rawCode) => {
+        const stock = UsGoodStockCore.findStockInUniverse(rawCode);
+        if (!stock) return { code: String(rawCode).toUpperCase(), found: false };
+        const fv = estimateMorningstarFairValue(stock, overrides);
+        return {
+          code: stock.code,
+          name: stock.name,
+          sector: stock.sector,
+          found: true,
+          price: stock.price,
+          ...fv
+        };
+      });
+      return {
+        count: results.length,
+        asOfDate: UsGoodStockCore.getMeta().asOfDate,
+        results
       };
     },
     timeMachine: (_state, params) => {
@@ -693,10 +1002,27 @@ agentBridge.registerModule('goodstock-us', {
           sector: { type: 'string', description: '產業過濾，預設 ALL' },
           healthFilter: { type: 'string', enum: ['ALL', 'GREEN', 'YELLOW'], description: '財務健康色篩選' },
           onlyImproving: { type: 'boolean', description: '只顯示年度體質轉強 (deltaYoY > 0 或健康色升級)' },
+          onlyUndervalued: { type: 'boolean', description: '只顯示類晨星低估標的 (4★~5★，現價低於公允價 ≥5%)' },
+          minStars: { type: 'number', description: '最低類晨星評級 (1~5，0 為不限)' },
           excludeRed: { type: 'boolean', description: '排除紅燈地雷股，預設 true' },
           strictTrend: { type: 'boolean', description: '是否要求 Step 3 多頭趨勢與 RS 門檻，預設 true' },
           onlyFocus: { type: 'boolean', description: '僅回傳今日優先行動焦點標的' },
           limit: { type: 'number', description: '回傳筆數上限（0 或省略為不限制）' }
+        }
+      }
+    },
+    {
+      name: 'estimateFairValue',
+      description: '批量或單檔計算美股類晨星 3-Stage DCF 公允價值、安全邊際與 1~5 星評級（支援自訂護城河/成長率/WACC）',
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: '單檔美股代號（如 AAPL）' },
+          tickers: { type: 'array', items: { type: 'string' }, description: '批量美股代號清單（如 ["AAPL","MSFT","NVDA"]）' },
+          moat: { type: 'string', enum: ['WIDE', 'NARROW', 'NONE'], description: '覆寫護城河等級' },
+          growthRatePct: { type: 'number', description: '覆寫第一階段 5 年年成長率 (%)' },
+          discountRatePct: { type: 'number', description: '覆寫折現率 WACC (%)' },
+          terminalGrowthPct: { type: 'number', description: '覆寫永續成長率 (%)' }
         }
       }
     }
