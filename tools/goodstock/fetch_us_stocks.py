@@ -10,6 +10,7 @@ US Stock Universe Fetcher (S&P 500 + Nasdaq 100) for GoodStock US SOP
 from __future__ import annotations
 
 import argparse
+import bisect
 import concurrent.futures
 import datetime as dt
 import html
@@ -188,6 +189,83 @@ def compute_price_technicals(series: List[Tuple[str, float]]) -> Dict[str, Any]:
         "aboveMa200": bool(ma200 is not None and price > ma200),
         "maBullishAligned": bool(ma50 is not None and ma200 is not None and price > ma50 > ma200),
     }
+
+
+def compute_event_window_returns(
+    series: List[Tuple[str, float]],
+    announce_date: str,
+    bench_series: Optional[List[Tuple[str, float]]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Compute T0, T+5, T+20, T+60 prices, returns, and excess returns vs benchmark using O(log N) bisect."""
+    if not series or not announce_date:
+        return None
+    dates = [d for d, _ in series]
+    closes = [p for _, p in series]
+    idx = bisect.bisect_left(dates, announce_date)
+    if idx >= len(dates):
+        return None
+    p0 = closes[idx]
+    if p0 is None or p0 <= 0:
+        return None
+
+    t0_date = dates[idx]
+    b_dates = [d for d, _ in bench_series] if bench_series else []
+    b_closes = [p for _, p in bench_series] if bench_series else []
+    b_idx = bisect.bisect_left(b_dates, t0_date) if b_dates else -1
+    b_p0 = b_closes[b_idx] if (0 <= b_idx < len(b_closes) and b_closes[b_idx] > 0) else None
+
+    out: Dict[str, Any] = {
+        "announceDate": t0_date,
+        "priceAtT0": _round_opt(p0, 2),
+    }
+    for label, offset in (("T5", 5), ("T20", 20), ("T60", 60)):
+        t_idx = idx + offset
+        if t_idx < len(closes) and closes[t_idx] > 0:
+            p_n = closes[t_idx]
+            ret_n = ((p_n - p0) / p0) * 100.0
+            out[f"price{label}"] = _round_opt(p_n, 2)
+            out[f"ret{label}"] = _round_opt(ret_n, 2)
+            if b_p0 is not None and (b_idx + offset) < len(b_closes) and b_closes[b_idx + offset] > 0:
+                b_ret = ((b_closes[b_idx + offset] - b_p0) / b_p0) * 100.0
+                out[f"excess{label}"] = _round_opt(ret_n - b_ret, 2)
+    return out
+
+
+def build_us_event_backtest(
+    fin_health: Optional[Dict[str, Any]],
+    series: List[Tuple[str, float]],
+    spy_series: Optional[List[Tuple[str, float]]] = None,
+) -> List[Dict[str, Any]]:
+    """Build compact annual 10-K / FY eventBacktest records for Time Machine verification."""
+    if not fin_health or not series:
+        return []
+    history = fin_health.get("yearlyHistory") or []
+    if not isinstance(history, list) or not history:
+        return []
+
+    asc = sorted(
+        [r for r in history if isinstance(r, dict) and r.get("fy") is not None],
+        key=lambda r: int(r["fy"]),
+    )
+    rows: List[Dict[str, Any]] = []
+    for i, yr in enumerate(asc):
+        fy = int(yr["fy"])
+        # Anchor at typical 10-K / FY reporting window (next year Feb 28) to avoid look-ahead bias
+        approx_announce = f"{fy + 1}-02-28"
+        win = compute_event_window_returns(series, approx_announce, spy_series)
+        if not win:
+            continue
+        prev_score = _to_float(asc[i - 1].get("avgScore")) if i > 0 else None
+        curr_score = _to_float(yr.get("avgScore"))
+        delta = _round_opt(curr_score - prev_score, 2) if (curr_score is not None and prev_score is not None) else None
+        rows.append({
+            "period": f"FY{fy}",
+            "currScore": curr_score,
+            "prevScore": prev_score,
+            "scoreDelta": delta,
+            **win,
+        })
+    return rows
 
 
 def build_market_regime(bench_tech: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
@@ -752,27 +830,32 @@ def run_fetch(args: argparse.Namespace) -> Dict[str, Any]:
     if args.limit and args.limit > 0:
         tickers = tickers[: args.limit]
 
-    log_fn(f"[US Fetch] Downloading 1Y adjusted price history for benchmarks + {len(tickers)} stocks...")
+    log_fn(f"[US Fetch] Downloading 3Y adjusted price history for benchmarks + {len(tickers)} stocks...")
 
-    # 1) Benchmarks batch
+    # 1) Benchmarks batch (3Y for Time Machine excess returns vs SPY)
     benchmarks = ["SPY", "QQQ", "^VIX", "^TNX"]
     bench_df = yf.download(
         benchmarks,
-        period="1y",
+        period="3y",
         group_by="ticker",
         auto_adjust=True,
         progress=False,
         threads=True,
     )
     bench_tech: Dict[str, Dict[str, Any]] = {}
+    spy_series: List[Tuple[str, float]] = []
     for b in benchmarks:
-        bench_tech[b] = compute_price_technicals(_extract_close_series(bench_df, b, multi=True))
+        b_ser = _extract_close_series(bench_df, b, multi=True)
+        if b == "SPY":
+            spy_series = b_ser
+        bench_tech[b] = compute_price_technicals(b_ser)
     market_regime = build_market_regime(bench_tech)
     spy_ret3m = _to_float(bench_tech.get("SPY", {}).get("ret3mPct"))
     spy_ret6m = _to_float(bench_tech.get("SPY", {}).get("ret6mPct"))
 
-    # 2) Stock prices in chunks of 100
+    # 2) Stock prices in chunks of 100 (3Y kept in memory only for eventBacktest, never written raw to JSON)
     price_map: Dict[str, Dict[str, Any]] = {}
+    series_map: Dict[str, List[Tuple[str, float]]] = {}
     chunk_size = 100
     for i in range(0, len(tickers), chunk_size):
         batch = tickers[i : i + chunk_size]
@@ -780,7 +863,7 @@ def run_fetch(args: argparse.Namespace) -> Dict[str, Any]:
         try:
             df = yf.download(
                 batch,
-                period="1y",
+                period="3y",
                 group_by="ticker",
                 auto_adjust=True,
                 progress=False,
@@ -788,9 +871,11 @@ def run_fetch(args: argparse.Namespace) -> Dict[str, Any]:
             )
             multi = len(batch) > 1
             for sym in batch:
-                tech = compute_price_technicals(_extract_close_series(df, sym, multi=multi))
+                ser = _extract_close_series(df, sym, multi=multi)
+                tech = compute_price_technicals(ser)
                 if tech.get("price") is not None:
                     price_map[sym] = tech
+                    series_map[sym] = ser
         except Exception as exc:
             log_fn(f"[US Fetch] Warning: price batch failed: {exc}")
 
@@ -812,10 +897,14 @@ def run_fetch(args: argparse.Namespace) -> Dict[str, Any]:
             if done_cnt % 100 == 0 or done_cnt == len(valid_tickers):
                 log_fn(f"[US Fetch] Fundamentals progress: {done_cnt}/{len(valid_tickers)}")
 
-    # 4) Merge & compute RS Rating
+    # 4) Merge, build Time Machine eventBacktest & compute RS Rating
     stocks: List[Dict[str, Any]] = []
     for sym in valid_tickers:
-        merged = {**fund_map.get(sym, {"code": sym, "name": sym}), **price_map[sym]}
+        fund = fund_map.get(sym, {"code": sym, "name": sym})
+        eb = build_us_event_backtest(fund.get("finHealth"), series_map.get(sym, []), spy_series)
+        merged = {**fund, **price_map[sym]}
+        if eb:
+            merged["eventBacktest"] = eb
         stocks.append(merged)
 
     assign_rs_ratings(stocks, spy_ret3m, spy_ret6m)
@@ -834,6 +923,7 @@ def run_fetch(args: argparse.Namespace) -> Dict[str, Any]:
             "maBasis": "50D / 200D Simple Moving Average",
             "rsBasis": "60% 3M (63D) + 40% 6M (126D) excess return vs SPY, universe percentile 1-99",
             "fundamentalBasis": "4Y Annual 5-Dim Health Score (0-5, missing=null) + Latest Quarterly YoY / TTM",
+            "timeMachineBasis": "3Y Adjusted Close eventBacktest anchored at FY+1 02-28 (T+5 / T+20 / T+60 vs SPY)",
         },
         "marketRegime": market_regime,
         "stocks": stocks,

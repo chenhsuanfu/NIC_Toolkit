@@ -1,5 +1,6 @@
 import { agentBridge } from '../../core/agent-bridge.js';
 import { GoodStockData } from './data.js';
+import { evaluateTimeMachine, buildTwRevenueTimeMachine } from './time-machine.js';
 
 const toNum = (v, fallback = 0) => {
   if (v === null || v === undefined || v === '') return fallback;
@@ -134,6 +135,7 @@ export const GoodStockCore = {
             peBands: [12, 16, 20],
             monthlyRevenues: Array.isArray(u.monthlyRevenues) ? u.monthlyRevenues : [],
             quarters: Array.isArray(u.quarters) ? u.quarters : [],
+            eventBacktest: Array.isArray(u.eventBacktest) ? u.eventBacktest : [],
             recentPrices: Array.isArray(u.recentPrices) ? u.recentPrices : [],
             recentVolumes: Array.isArray(u.recentVolumes) ? u.recentVolumes : [],
             volumeLots: u.volumeLots ?? 0,
@@ -159,6 +161,9 @@ export const GoodStockCore = {
           }
           if (Array.isArray(u.recentPrices) && u.recentPrices.length > 0) {
             existing.recentPrices = u.recentPrices;
+          }
+          if (Array.isArray(u.eventBacktest) && u.eventBacktest.length > 0) {
+            existing.eventBacktest = u.eventBacktest;
           }
           if (Array.isArray(u.recentVolumes) && u.recentVolumes.length > 0) {
             existing.recentVolumes = u.recentVolumes;
@@ -677,6 +682,39 @@ export const GoodStockCore = {
       itemComparisons,
       monthlySeries
     };
+  },
+
+  /**
+   * ⏳ 台股時光機驗證：逐季回推六大指標分數，對照 eventBacktest 股價變化計算一致性評分
+   */
+  getTimeMachineReport(stock, opts = {}) {
+    const allQ = Array.isArray(stock?.quarters) ? stock.quarters : [];
+    const twScoreSeries = [];
+    // Only compute windowed score when at least 4 quarters exist up to that quarter
+    for (let idx = 0; idx < allQ.length; idx++) {
+      const qKey = String(allQ[idx]?.q || '');
+      if (!qKey) continue;
+      if (idx + 1 < 4) {
+        twScoreSeries.push({ period: qKey, score: null });
+        continue;
+      }
+      const qOffset = allQ.length - 1 - idx;
+      const mOffset = qOffset * 3;
+      const win = this.scoreSixIndicatorsAtWindow(stock, qOffset, mOffset, { allowSeedFallback: false });
+      twScoreSeries.push({ period: qKey, score: win.avgScore });
+    }
+    return evaluateTimeMachine(stock, {
+      market: 'TW',
+      horizon: opts.horizon || 'T60',
+      twScoreSeries
+    });
+  },
+
+  /**
+   * ⏳ 台股月營收時光機（截斷至指定月份，剩餘月份可預估並回推全年營收年增率）
+   */
+  getRevenueTimeMachine(stock, cutoffYm = null, opts = {}) {
+    return buildTwRevenueTimeMachine(stock, cutoffYm, opts);
   },
 
   /**

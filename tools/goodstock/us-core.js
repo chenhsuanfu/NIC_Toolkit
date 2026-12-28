@@ -11,6 +11,7 @@
  */
 
 import { agentBridge } from '../../core/agent-bridge.js';
+import { evaluateTimeMachine } from './time-machine.js';
 
 const toNum = (v) => {
   if (v === null || v === undefined || v === '') return null;
@@ -613,6 +614,16 @@ export const UsGoodStockCore = {
       focusItems,
       items: slicedItems
     };
+  },
+
+  /**
+   * ⏳ 美股時光機驗證：對照年度五維體質變化與財報公布後股價變化計算一致性評分
+   */
+  getTimeMachineReport(stock, opts = {}) {
+    return evaluateTimeMachine(stock, {
+      market: 'US',
+      horizon: opts.horizon || 'T60'
+    });
   }
 };
 
@@ -655,6 +666,19 @@ agentBridge.registerModule('goodstock-us', {
         focusItems: res.focusItems.map(mapItem),
         itemsCount: res.items.length,
         items: res.items.map(mapItem)
+      };
+    },
+    timeMachine: (_state, params) => {
+      const code = String(params?.code || '').trim().toUpperCase();
+      const horizon = params?.horizon || 'T60';
+      const stocks = UsGoodStockCore.getRawStocks();
+      const stock = stocks.find((s) => s.code === code);
+      if (!stock) return { found: false, code, error: `Stock ${code} not found in US index` };
+      return {
+        found: true,
+        code: stock.code,
+        name: stock.name,
+        report: UsGoodStockCore.getTimeMachineReport(stock, { horizon })
       };
     }
   },

@@ -6,9 +6,12 @@ fetch_all_tw_stocks.py
    （損益表、資產負債表、現金流量表）與 18 個月營收，累積保存於 tools/goodstock/tw-universe-index.json。
    若遇 FinMind 額度上限 (HTTP 402/429) 會安全提早存檔退出，絕不影響其他工具額度。
 """
+import argparse
+import bisect
 import json
 import os
 import re
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -71,6 +74,63 @@ def date_to_q(d_str: str) -> str:
     m = int(d_str[5:7])
     q = (m - 1) // 3 + 1
     return f"{y}Q{q}"
+
+
+def tw_quarter_announce_date(q_str: str) -> str:
+    """Taiwan statutory latest disclosure dates: Q1 5/15, Q2 8/14, Q3 11/14, Q4 next-year 3/31."""
+    m = re.match(r"^(\d{4})Q([1-4])$", str(q_str or "").strip().upper())
+    if not m:
+        return ""
+    y, q = int(m.group(1)), int(m.group(2))
+    if q == 1:
+        return f"{y}-05-15"
+    if q == 2:
+        return f"{y}-08-14"
+    if q == 3:
+        return f"{y}-11-14"
+    return f"{y + 1}-03-31"
+
+
+def build_tw_event_backtest(quarters: list, price_rows: list) -> list:
+    """Compute compact T0 / T+5 / T+20 / T+60 price snapshots for up to 8 recent quarters in memory."""
+    if not quarters or not price_rows:
+        return []
+    series = []
+    for r in sorted(price_rows, key=lambda x: str(x.get("date") or "")):
+        dt_str = str(r.get("date") or "")[:10]
+        close = to_float(r.get("close"), 0.0) or 0.0
+        if len(dt_str) == 10 and close > 0:
+            series.append((dt_str, close))
+    if not series:
+        return []
+
+    dates = [d for d, _ in series]
+    closes = [p for _, p in series]
+    out = []
+    for q_obj in quarters[-8:]:
+        q_key = str(q_obj.get("q") or "")
+        ann = tw_quarter_announce_date(q_key)
+        if not ann:
+            continue
+        idx = bisect.bisect_left(dates, ann)
+        if idx >= len(dates):
+            continue
+        p0 = closes[idx]
+        if p0 <= 0:
+            continue
+        rec = {
+            "period": q_key,
+            "announceDate": dates[idx],
+            "priceAtT0": round(p0, 2),
+        }
+        for label, offset in (("T5", 5), ("T20", 20), ("T60", 60)):
+            t_idx = idx + offset
+            if t_idx < len(closes) and closes[t_idx] > 0:
+                p_n = closes[t_idx]
+                rec[f"price{label}"] = round(p_n, 2)
+                rec[f"ret{label}"] = round(((p_n - p0) / p0) * 100.0, 2)
+        out.append(rec)
+    return out
 
 
 def fetch_stock_full_financials(code: str, start_q: str, start_m: str) -> tuple:
@@ -191,17 +251,42 @@ def fetch_stock_full_financials(code: str, start_q: str, start_m: str) -> tuple:
     return monthly_revs, quarters
 
 
-def main():
+def parse_args(argv=None):
+    p = argparse.ArgumentParser(description="Dual-engine TW stock universe & Time Machine eventBacktest updater.")
+    p.add_argument("--headless", action="store_true", help="Run non-interactively without prompts.")
+    p.add_argument("--dry-run", action="store_true", help="Validate config and output path without network or disk writes.")
+    p.add_argument("--json", action="store_true", help="Emit structured JSON summary to stdout.")
+    p.add_argument("--batch-size", type=int, default=BATCH_SIZE, help="Max FinMind financial/backtest stocks per run.")
+    p.add_argument("--output", type=str, default=str(OUT_PATH), help="Output JSON file path.")
+    return p.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    out_path = Path(args.output).resolve()
+    log_fn = (lambda msg: None) if args.json else (lambda msg: print(msg, file=sys.stderr))
+
+    if args.dry_run:
+        summary = {
+            "status": "dry_run",
+            "outputPath": str(out_path),
+            "batchSize": args.batch_size,
+            "timeMachineWindow": "3Y TaiwanStockPrice -> compact 8Q eventBacktest (T+5/T+20/T+60)",
+            "note": "Dry-run verified CLI parameters without network or disk writes."
+        }
+        print(json.dumps(summary, ensure_ascii=False) if args.json else f"[TW Fetch] Dry-run: {json.dumps(summary, ensure_ascii=False)}")
+        return 0
+
     # Load existing universe index to preserve accumulated 8-quarter financials
     prev_map = {}
-    if OUT_PATH.exists():
+    if out_path.exists():
         try:
-            old = json.loads(OUT_PATH.read_text(encoding="utf-8"))
+            old = json.loads(out_path.read_text(encoding="utf-8"))
             for s in old.get("stocks", []):
                 if s.get("code"):
                     prev_map[s["code"]] = s
         except Exception as exc:
-            print(f"[Warn] Could not load existing index: {exc}")
+            log_fn(f"[Warn] Could not load existing index: {exc}")
 
     stocks_map = {}
     today_date_str = datetime.now().strftime("%Y-%m-%d")
@@ -329,17 +414,17 @@ def main():
         except Exception:
             pass
 
-    # 2. Incremental FinMind 8-quarter financial backfill (up to BATCH_SIZE=100 stocks/day, largest market cap first)
+    # 2. Incremental FinMind 8-quarter financial + 3Y eventBacktest backfill (largest market cap first)
     today_str = datetime.now().strftime("%Y-%m-%d")
     start_q = (datetime.now() - timedelta(days=365 * 3)).strftime("%Y-%m-%d")
     start_m = (datetime.now() - timedelta(days=365 * 2 + 90)).strftime("%Y-%m-01")
-    start_p = (datetime.now() - timedelta(days=110)).strftime("%Y-%m-%d")
+    start_p_3y = (datetime.now() - timedelta(days=365 * 3 + 30)).strftime("%Y-%m-%d")
     start_inst = (datetime.now() - timedelta(days=20)).strftime("%Y-%m-%d")
 
     candidates = sorted(
         stocks_map.values(),
         key=lambda s: (s.get("finSyncedAt") or "", -(s.get("marketCap") or 0), s["code"])
-    )[:BATCH_SIZE]
+    )[:args.batch_size]
 
     synced_now = 0
     for s in candidates:
@@ -350,18 +435,23 @@ def main():
                 s["monthlyRevenues"] = m_revs
             if q_list:
                 s["quarters"] = q_list
-            # Backfill 65-day daily price & volume series if not yet accumulated
-            if len(s.get("recentPrices") or []) < 60:
-                p_rows = fetch_finmind("TaiwanStockPrice", code, start_p)
+            # Fetch 3Y daily prices in memory when needed for recentPrices or Time Machine eventBacktest
+            if len(s.get("recentPrices") or []) < 60 or not s.get("eventBacktest"):
+                p_rows = fetch_finmind("TaiwanStockPrice", code, start_p_3y)
                 if p_rows:
-                    p_rows = sorted(p_rows, key=lambda r: str(r.get("date") or ""))[-65:]
-                    rp = [round(float(r.get("close") or 0), 2) for r in p_rows if float(r.get("close") or 0) > 0]
-                    rv = [int(round(float(r.get("Trading_Volume") or 0) / 1000.0)) for r in p_rows if float(r.get("close") or 0) > 0]
+                    p_rows_sorted = sorted(p_rows, key=lambda r: str(r.get("date") or ""))
+                    if q_list or s.get("quarters"):
+                        eb = build_tw_event_backtest(q_list or s.get("quarters") or [], p_rows_sorted)
+                        if eb:
+                            s["eventBacktest"] = eb
+                    recent_rows = p_rows_sorted[-65:]
+                    rp = [round(float(r.get("close") or 0), 2) for r in recent_rows if float(r.get("close") or 0) > 0]
+                    rv = [int(round(float(r.get("Trading_Volume") or 0) / 1000.0)) for r in recent_rows if float(r.get("close") or 0) > 0]
                     if rp:
                         s["recentPrices"] = rp
                         s["recentVolumes"] = rv
                         s["volumeLots"] = rv[-1] if rv else s.get("volumeLots", 0)
-                        s["lastPriceDate"] = str(p_rows[-1].get("date") or today_str)
+                        s["lastPriceDate"] = str(recent_rows[-1].get("date") or today_str)
                         if len(rp) >= 10:
                             s["ma10"] = round(sum(rp[-10:]) / 10.0, 2)
                         if len(rp) >= 20:
@@ -392,25 +482,42 @@ def main():
             s["finSyncedAt"] = today_str
             synced_now += 1
             if synced_now % 20 == 0:
-                print(f"[FinMind] Progress: {synced_now}/{len(candidates)} stocks synced...")
+                log_fn(f"[FinMind] Progress: {synced_now}/{len(candidates)} stocks synced...")
             time.sleep(0.15)
         except RateLimitError as rl:
-            print(f"[FinMind] Rate limit reached after {synced_now} stocks: {rl}. Saving progress safely.")
+            log_fn(f"[FinMind] Rate limit reached after {synced_now} stocks: {rl}. Saving progress safely.")
             break
         except Exception as exc:
-            print(f"[Warn] Failed {code}: {exc}")
+            log_fn(f"[Warn] Failed {code}: {exc}")
 
     final_list = [stocks_map[k] for k in sorted(stocks_map.keys())]
     fin_synced_total = sum(1 for s in final_list if s.get("finSyncedAt"))
+    eb_total = sum(1 for s in final_list if s.get("eventBacktest"))
     out_payload = {
         "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "count": len(final_list),
         "finSyncedCount": fin_synced_total,
+        "eventBacktestCount": eb_total,
         "stocks": final_list
     }
-    OUT_PATH.write_text(json.dumps(out_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    print(f"Done! {len(final_list)} stocks total, {fin_synced_total} with full 8Q financials (+{synced_now} today).")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(out_payload, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+    os.replace(tmp_path, out_path)
+    summary = {
+        "status": "ok",
+        "outputPath": str(out_path),
+        "count": len(final_list),
+        "finSyncedCount": fin_synced_total,
+        "eventBacktestCount": eb_total,
+        "syncedNow": synced_now
+    }
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False))
+    else:
+        print(f"Done! {len(final_list)} stocks total, {fin_synced_total} with full 8Q financials (+{synced_now} today), {eb_total} with eventBacktest.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

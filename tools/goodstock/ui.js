@@ -1,6 +1,7 @@
 import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
 import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META } from './us-core.js';
+import { HORIZON_OPTIONS } from './time-machine.js';
 import { GasApiClient } from '../../core/api-client.js';
 
 const isFiniteNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
@@ -39,8 +40,15 @@ export class GoodStockUI {
     this.mainTab = 'screener'; // 'screener' | 'stock_info' | 'pk'
     this.screenerMode = 'sop_guide'; // 'sop_guide' | 'us_sop' | 'six_indicators' | 'strong' | 'financial' | 'trend' | 'newhigh'
     this.selectedCode = '2330';
-    this.infoSection = 'all'; // 'all' | 'report' | 'health' | 'target1y' | 'target3y'
+    this.infoSection = 'all'; // 'all' | 'report' | 'health' | 'timemachine' | 'target1y' | 'target3y'
     this.healthTab = 'six'; // 'landmines' | 'six' | 'growth'
+    this.tmHorizon = 'T60'; // 'T60' | 'T20' | 'T5'
+    this.tmBlindMode = false;
+    this.tmRevealedKeys = new Set();
+    this.usDetailTab = 'health'; // 'health' | 'timemachine'
+    this.twRevCutoffByCode = {};
+    this.twRevForecastYoYByCode = {};
+    this.twRevManualByCode = {};
     this.pkCodeA = '5274';
     this.pkCodeB = '2059';
     this.customPeBands = null;
@@ -876,6 +884,10 @@ export class GoodStockUI {
           </div>
 
           <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
+          <div class="sub-tabs" style="margin:0 0 10px 0;">
+            <button type="button" class="sub-tab ${this.usDetailTab === 'health' ? 'active' : ''}" data-us-detail-tab="health">📊 五維體質</button>
+            <button type="button" class="sub-tab ${this.usDetailTab === 'timemachine' ? 'active' : ''}" data-us-detail-tab="timemachine">⏳ 時光機驗證</button>
+          </div>
           ${prov ? `
             <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; margin-bottom:10px; padding:7px 10px; border-radius:8px; background:var(--bg-subtle); font-size:11.5px;">
               <span class="pill ${provPill}" style="font-size:11px;">${prov.qualityLabel}</span>
@@ -885,6 +897,7 @@ export class GoodStockUI {
             </div>
           ` : ''}
 
+          ${this.usDetailTab === 'timemachine' ? this._renderTimeMachineBlock(stock, 'US', { embedded: true }) : `
           <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center; padding-top:12px;">
             <div style="display:flex; flex-direction:column; align-items:center;">
               ${this._renderUsRadarSvg(fh.dims, fh.prevDims)}
@@ -944,6 +957,7 @@ export class GoodStockUI {
               ` : `<div class="text-muted" style="font-size:12px;">目前索引為舊版單季格式，請觸發「⚡ 觸發美股更新」以寫入近 4 年完整年報歷史。</div>`}
             </div>
           </div>
+          `}
           </div>
         </div>
       </div>
@@ -1991,6 +2005,7 @@ export class GoodStockUI {
 
         <div class="sub-tabs" style="margin-top:10px; margin-bottom:0;">
           <button class="sub-tab ${this.infoSection === 'all' ? 'active' : ''}" data-gs-info-sec="all">全部總覽</button>
+          <button class="sub-tab ${this.infoSection === 'timemachine' ? 'active' : ''}" data-gs-info-sec="timemachine">⏳ 時光機驗證</button>
           <button class="sub-tab ${this.infoSection === 'report' ? 'active' : ''}" data-gs-info-sec="report">財報查詢 (8季+36月)</button>
           <button class="sub-tab ${this.infoSection === 'health' ? 'active' : ''}" data-gs-info-sec="health">財務健診 (地雷/六大指標/成長力)</button>
           <button class="sub-tab ${this.infoSection === 'target1y' ? 'active' : ''}" data-gs-info-sec="target1y">推估今年目標價</button>
@@ -1998,6 +2013,7 @@ export class GoodStockUI {
         </div>
       </div>
 
+      ${(this.infoSection === 'all' || this.infoSection === 'timemachine') ? this._renderTimeMachineBlock(stock, 'TW') : ''}
       ${(this.infoSection === 'all' || this.infoSection === 'health') ? this._renderHealthCheckBlock(stock, landmines, sixEval, growth) : ''}
       ${(this.infoSection === 'all' || this.infoSection === 'report') ? this._renderFinancialReportBlock(stock, q8, q8Desc, m36, m12Desc) : ''}
       ${(this.infoSection === 'all' || this.infoSection === 'target1y' || this.infoSection === 'target3y') ? this._renderTargetPriceBlock(stock, targetData) : ''}
@@ -3276,6 +3292,96 @@ export class GoodStockUI {
       });
     });
 
+    // Time Machine controls (shared by TW & US)
+    container.querySelectorAll('[data-us-detail-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.usDetailTab = btn.getAttribute('data-us-detail-tab') || 'health';
+        rerender();
+      });
+    });
+
+    container.querySelectorAll('[data-tm-horizon]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.tmHorizon = btn.getAttribute('data-tm-horizon') || 'T60';
+        rerender();
+      });
+    });
+
+    const tmBlindBtn = container.querySelector('[data-tm-toggle-blind]');
+    if (tmBlindBtn) {
+      tmBlindBtn.addEventListener('click', () => {
+        this.tmBlindMode = !this.tmBlindMode;
+        if (this.tmBlindMode) this.tmRevealedKeys.clear();
+        rerender();
+      });
+    }
+
+    container.querySelectorAll('[data-tm-reveal-key]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const k = btn.getAttribute('data-tm-reveal-key');
+        if (k === '__ALL__') {
+          this.tmBlindMode = false;
+          this.tmRevealedKeys.clear();
+        } else if (k) {
+          this.tmRevealedKeys.add(k);
+        }
+        rerender();
+      });
+    });
+
+    // TW Monthly Revenue Time Machine controls
+    const revCutoffSel = container.querySelector('#tm-tw-rev-cutoff');
+    if (revCutoffSel) {
+      revCutoffSel.addEventListener('change', () => {
+        const code = revCutoffSel.getAttribute('data-code') || this.selectedCode;
+        this.twRevCutoffByCode[code] = revCutoffSel.value;
+        this.twRevManualByCode[code] = {};
+        rerender();
+      });
+    }
+
+    const revApplyBtn = container.querySelector('#btn-tm-tw-apply-yoy');
+    const revYoyInp = container.querySelector('#tm-tw-rev-yoy-inp');
+    if (revApplyBtn && revYoyInp) {
+      revApplyBtn.addEventListener('click', () => {
+        const code = revApplyBtn.getAttribute('data-code') || this.selectedCode;
+        const val = Number(revYoyInp.value);
+        if (Number.isFinite(val)) {
+          this.twRevForecastYoYByCode[code] = val;
+          this.twRevManualByCode[code] = {};
+          rerender();
+        }
+      });
+    }
+
+    const revClearBtn = container.querySelector('#btn-tm-tw-clear-est');
+    if (revClearBtn) {
+      revClearBtn.addEventListener('click', () => {
+        const code = revClearBtn.getAttribute('data-code') || this.selectedCode;
+        delete this.twRevForecastYoYByCode[code];
+        this.twRevManualByCode[code] = {};
+        rerender();
+      });
+    }
+
+    container.querySelectorAll('[data-tm-rev-ym]').forEach((inp) => {
+      inp.addEventListener('change', () => {
+        const code = inp.getAttribute('data-code') || this.selectedCode;
+        const ym = inp.getAttribute('data-tm-rev-ym');
+        const raw = inp.value.trim();
+        if (!this.twRevManualByCode[code]) this.twRevManualByCode[code] = {};
+        if (raw === '') {
+          delete this.twRevManualByCode[code][ym];
+        } else {
+          const n = Number(raw);
+          if (Number.isFinite(n) && n >= 0) {
+            this.twRevManualByCode[code][ym] = n;
+          }
+        }
+        rerender();
+      });
+    });
+
     container.querySelectorAll('[data-gs-health-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.healthTab = btn.getAttribute('data-gs-health-tab');
@@ -3574,6 +3680,253 @@ export class GoodStockUI {
             <span class="text-muted" style="font-size:11px;">4分紅 ｜ 3分橘 ｜ 2分黃 ｜ 1分綠</span>
           </div>
           ${subSvg}
+        </div>
+      </div>
+    `;
+  }
+
+  /**
+   * ⏳ 時光機驗證區塊（台股 + 美股共用）：
+   * 白話對照「財報從幾分進步到幾分 → 股價從多少變到多少 → 0~100 一致性評分」＋ 盲測揭曉模式
+   */
+  _renderTimeMachineBlock(stock, market = 'TW', opts = {}) {
+    if (!stock) return '';
+    const isUs = market === 'US';
+    const report = isUs
+      ? UsGoodStockCore.getTimeMachineReport(stock, { horizon: this.tmHorizon })
+      : GoodStockCore.getTimeMachineReport(stock, { horizon: this.tmHorizon });
+
+    const scoreScale = isUs ? '5.0' : '4.0';
+    const pricePrefix = isUs ? '$' : '';
+    const priceSuffix = isUs ? '' : ' 元';
+    const gradeTone = report.grade.tone === 'emerald'
+      ? 'pill-emerald'
+      : report.grade.tone === 'rose'
+        ? 'pill-rose'
+        : report.grade.tone === 'amber'
+          ? 'pill-amber'
+          : '';
+
+    const wrapStart = opts.embedded
+      ? '<div style="display:flex; flex-direction:column; gap:12px;">'
+      : '<div class="card" style="margin-bottom:14px;">';
+    const wrapEnd = '</div>';
+
+    return `
+      ${wrapStart}
+        <div class="card-header" style="flex-wrap:wrap; gap:8px; ${opts.embedded ? 'padding:0 0 8px 0;' : ''}">
+          <div>
+            <div class="card-title">⏳ ${stock.code} ${stock.name} 時光機驗證（財報 vs. 股價一致性）</div>
+            <div class="text-muted" style="font-size:12px;">
+              以「財報公布日」為基準防未來函數，直接對照<strong>財報分數變化</strong>與公布後 <strong>${report.horizon.label}</strong> 實際股價變化。
+            </div>
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            ${HORIZON_OPTIONS.map((h) => `
+              <button type="button" class="btn ${this.tmHorizon === h.key ? 'btn-primary' : 'btn-ghost'} btn-sm" data-tm-horizon="${h.key}">
+                ${h.short}
+              </button>
+            `).join('')}
+            <button type="button" class="btn ${this.tmBlindMode ? 'btn-primary' : 'btn-ghost'} btn-sm" data-tm-toggle-blind="1">
+              ${this.tmBlindMode ? '🙈 盲測中（點擊關閉）' : '🙈 盲測練習模式'}
+            </button>
+          </div>
+        </div>
+
+        <!-- Consistency Score Summary Banner -->
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:10px; margin-bottom:12px;">
+          <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+            <div class="text-muted" style="font-size:11.5px; margin-bottom:4px;">財報－股價一致性評分 (0~100)</div>
+            <div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;">
+              <span class="font-mono" style="font-size:26px; font-weight:800; color:var(--accent-blue);">
+                ${report.consistencyScore !== null ? `${report.consistencyScore} 分` : '—'}
+              </span>
+              <span class="pill ${gradeTone}" style="font-size:11.5px;">${report.grade.label}</span>
+            </div>
+            <div class="text-muted" style="font-size:11.5px; margin-top:4px;">${report.grade.desc}</div>
+          </div>
+
+          <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+            <div class="text-muted" style="font-size:11.5px; margin-bottom:6px;">歷期四象限分布（有效對照 ${report.validCount} 期）</div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px; font-size:12px;">
+              <span class="pill pill-emerald">🟢 同向共振 ${report.counts.aligned}</span>
+              <span class="pill pill-amber">🟡 尚未反應 ${report.counts.lagging}</span>
+              <span class="pill pill-amber">🟠 題材提早 ${report.counts.leading}</span>
+              <span class="pill pill-rose">🔴 明顯背離 ${report.counts.divergent}</span>
+            </div>
+            ${this.tmBlindMode ? `
+              <div style="margin-top:8px; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                <span class="text-muted" style="font-size:11.5px;">盲測模式已遮蔽後續股價，可逐期揭曉或一次展開：</span>
+                <button type="button" class="btn btn-primary btn-sm" data-tm-reveal-key="__ALL__">👁️ 全部揭曉未來</button>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+
+        ${!report.hasPriceBacktest ? `
+          <div style="padding:10px 12px; border-radius:8px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); font-size:12px; margin-bottom:12px;">
+            ℹ️ 本檔目前尚未寫入 3 年歷史事件股價快照（<code>eventBacktest</code>），下方先顯示歷期財報分數軌跡；待執行最新資料更新腳本後即會自動帶入 T+5 / T+20 / T+60 股價對照與一致性評分。
+          </div>
+        ` : ''}
+
+        <!-- Event Verification Table -->
+        <div class="table-wrap">
+          <table class="data-table" style="font-size:12.5px;">
+            <thead>
+              <tr>
+                <th>財報期別</th>
+                <th>可視公布日</th>
+                <th>財報分數變化 (滿分 ${scoreScale})</th>
+                <th>公布後 ${report.horizon.short} 股價變化</th>
+                ${isUs ? '<th style="text-align:right;">相對 SPY</th>' : ''}
+                <th>一致性判定</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${report.events.length ? report.events.map((ev) => {
+                const rowKey = `${market}:${stock.code}:${ev.period}`;
+                const isHidden = this.tmBlindMode && !this.tmRevealedKeys.has(rowKey);
+                const scoreText = (isFiniteNum(ev.prevScore) && isFiniteNum(ev.currScore))
+                  ? `<span class="font-mono">${fmtFixed(ev.prevScore, 2)} → <strong>${fmtFixed(ev.currScore, 2)}</strong></span> ${this._renderDeltaBadge(ev.scoreDelta)}`
+                  : isFiniteNum(ev.currScore)
+                    ? `<span class="font-mono"><strong>${fmtFixed(ev.currScore, 2)}</strong></span> <span class="text-muted" style="font-size:11px;">(首期基準)</span>`
+                    : '<span class="text-muted">資料不足</span>';
+
+                const priceText = isHidden
+                  ? `<button type="button" class="btn btn-ghost btn-sm" data-tm-reveal-key="${rowKey}">👁️ 揭曉未來股價</button>`
+                  : (isFiniteNum(ev.priceT0) && isFiniteNum(ev.priceTarget) && isFiniteNum(ev.priceChangePct))
+                    ? `<span class="font-mono">${pricePrefix}${fmtNum(ev.priceT0, 1)} → <strong>${pricePrefix}${fmtNum(ev.priceTarget, 1)}${priceSuffix}</strong></span> <span class="font-mono ${pctToneClass(ev.priceChangePct)}" style="font-weight:700;">(${fmtSignedPct(ev.priceChangePct, 1)})</span>`
+                    : isFiniteNum(ev.priceT0)
+                      ? `<span class="font-mono">${pricePrefix}${fmtNum(ev.priceT0, 1)}${priceSuffix}</span> <span class="text-muted" style="font-size:11px;">(${report.horizon.short} 未滿)</span>`
+                      : '<span class="text-muted">待補歷史股價</span>';
+
+                const qTone = ev.quadrant.tone === 'emerald'
+                  ? 'pill-emerald'
+                  : ev.quadrant.tone === 'rose'
+                    ? 'pill-rose'
+                    : ev.quadrant.tone === 'amber'
+                      ? 'pill-amber'
+                      : '';
+                const quadBadge = isHidden
+                  ? '<span class="pill">🙈 待揭曉</span>'
+                  : `<span class="pill ${qTone}" title="${ev.quadrant.desc}">${ev.quadrant.icon} ${ev.quadrant.label}</span>`;
+
+                return `
+                  <tr>
+                    <td class="font-mono" style="font-weight:700;">${ev.period}</td>
+                    <td class="font-mono text-muted">${ev.announceDate || '—'}</td>
+                    <td>${scoreText}</td>
+                    <td>${priceText}</td>
+                    ${isUs ? `<td class="font-mono ${isHidden ? 'text-muted' : pctToneClass(ev.excessPct)}" style="text-align:right;">${isHidden ? '—' : fmtSignedPct(ev.excessPct, 1)}</td>` : ''}
+                    <td>${quadBadge}</td>
+                  </tr>
+                `;
+              }).join('') : `
+                <tr><td colspan="${isUs ? 6 : 5}" class="text-muted" style="text-align:center; padding:16px;">目前無足夠歷史財報期別可供驗證。</td></tr>
+              `}
+            </tbody>
+          </table>
+        </div>
+
+        ${!isUs ? this._renderTwRevenueTimeMachineBlock(stock) : ''}
+      ${wrapEnd}
+    `;
+  }
+
+  /**
+   * ⏳ 台股月營收時光機與剩餘月份預估回推（截斷至指定月份，之後改為可預估）
+   */
+  _renderTwRevenueTimeMachineBlock(stock) {
+    const code = stock.code;
+    const cutoffYm = this.twRevCutoffByCode[code] || null;
+    const forecastYoY = this.twRevForecastYoYByCode[code];
+    const manualForecasts = this.twRevManualByCode[code] || {};
+
+    const revTm = GoodStockCore.getRevenueTimeMachine(stock, cutoffYm, {
+      forecastYoYPct: forecastYoY,
+      manualForecasts
+    });
+
+    if (!revTm.availableCutoffs.length) return '';
+
+    return `
+      <div style="margin-top:16px; padding-top:14px; border-top:1px solid var(--border-color);">
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:10px 12px; border-radius:10px; background:rgba(245,158,11,0.10); border:1px solid rgba(245,158,11,0.30); margin-bottom:10px;">
+          <span style="font-weight:700; font-size:13px;">⏱️ 月營收時光機：最新營收公布月份</span>
+          <select id="tm-tw-rev-cutoff" data-code="${code}" class="form-input font-mono" style="width:auto; padding:4px 10px;">
+            ${revTm.availableCutoffs.map((ym) => `
+              <option value="${ym}" ${ym === revTm.cutoffYm ? 'selected' : ''}>${ym.replace('-', '/')}</option>
+            `).join('')}
+          </select>
+          <span class="text-muted" style="font-size:12px;">
+            模擬資料只公布到 <strong class="font-mono">${revTm.cutoffYm.replace('-', '/')}</strong>，之後的月份都改成可預估
+          </span>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; font-size:12.5px;">
+          <span>預估年增率（今年尚未公布月份）</span>
+          <input type="number" step="1" id="tm-tw-rev-yoy-inp" class="form-input font-mono" style="width:82px; padding:4px 8px;" value="${isFiniteNum(forecastYoY) ? forecastYoY : 0}" />
+          <span>%</span>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-tm-tw-apply-yoy" data-code="${code}">帶入預估</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-tm-tw-clear-est" data-code="${code}">清除預估</button>
+          <span class="text-muted" style="font-size:11.5px;">= 去年同月營收 × (1 + 預估年增率)，填入下方空格</span>
+        </div>
+
+        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 12px; border-radius:10px; background:var(--bg-subtle); margin-bottom:10px; font-size:12.5px;">
+          <div style="display:flex; flex-wrap:wrap; gap:10px; align-items:center;">
+            <span>
+              <strong>${revTm.prevYear} 全年營收</strong>
+              <span class="font-mono" style="color:var(--accent-blue); font-weight:700;">${revTm.prevYearTotalM !== null ? `${fmtInt(revTm.prevYearTotalM)} 百萬` : '資料未齊'}</span>
+              ${revTm.prevYearMonthsFound < 12 ? `<span class="text-muted" style="font-size:11px;">(僅收錄 ${revTm.prevYearMonthsFound} 月)</span>` : ''}
+            </span>
+            <span>
+              <strong>${revTm.targetYear}</strong> 已公布 <strong>${revTm.publishedCount}</strong> 個月 + 預估 <strong>${revTm.estimatedCount}</strong> 個月 =
+              <span class="font-mono" style="color:var(--accent-blue); font-weight:700;">${fmtInt(revTm.combinedTotalM)} 百萬</span>
+              ${revTm.missingCount > 0 ? `<span class="text-muted">（尚有 ${revTm.missingCount} 個月未填）</span>` : ''}
+            </span>
+          </div>
+          <div>
+            ${revTm.impliedFullYearYoYPct !== null ? `
+              <span class="pill ${revTm.impliedFullYearYoYPct >= 0 ? 'pill-emerald' : 'pill-rose'}" style="font-size:12px; font-weight:700;">
+                回推 ${revTm.targetYear} 全年營收年增率：${fmtSignedPct(revTm.impliedFullYearYoYPct, 2)}
+              </span>
+            ` : `
+              <span class="pill" style="font-size:11.5px;">填滿剩餘月份即可回推全年年增率</span>
+            `}
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table" style="font-size:12px;">
+            <thead>
+              <tr>
+                <th>月份</th>
+                <th style="text-align:right;">當月營收 (百萬)</th>
+                <th style="text-align:right;">月增率</th>
+                <th style="text-align:right;">年增率</th>
+                <th style="text-align:right;">累計營收 (百萬)</th>
+                <th style="text-align:right;">累計年增率</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${revTm.rows.map((r) => `
+                <tr style="${r.isEstimated ? 'background:rgba(59,130,246,0.05);' : ''}">
+                  <td class="font-mono" style="font-weight:${r.isEstimated ? '600' : '700'};">
+                    ${r.label} ${r.isEstimated ? '<span class="text-muted" style="font-size:11px;">(預估)</span>' : ''}
+                  </td>
+                  <td style="text-align:right;">
+                    ${r.isEstimated ? `
+                      <input type="number" step="1" class="form-input font-mono" data-code="${code}" data-tm-rev-ym="${r.ym}" value="${r.revM !== null ? Math.round(r.revM) : ''}" placeholder="百萬" style="width:104px; text-align:right; padding:3px 6px;" />
+                    ` : `<span class="font-mono">${fmtInt(r.revM)}</span>`}
+                  </td>
+                  <td class="font-mono ${pctToneClass(r.mom)}" style="text-align:right;">${fmtSignedPct(r.mom, 2)}</td>
+                  <td class="font-mono ${pctToneClass(r.yoy)}" style="text-align:right;">${fmtSignedPct(r.yoy, 2)}</td>
+                  <td class="font-mono" style="text-align:right;">${fmtInt(r.cumRevM)}</td>
+                  <td class="font-mono ${pctToneClass(r.cumYoY)}" style="text-align:right;">${fmtSignedPct(r.cumYoY, 2)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
         </div>
       </div>
     `;
