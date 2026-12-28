@@ -4,7 +4,8 @@ import {
   getTwQuarterAnnounceDate,
   classifyEventConsistency,
   evaluateTimeMachine,
-  buildTwRevenueTimeMachine
+  buildTwRevenueTimeMachine,
+  getNextEarningsInfo
 } from '../tools/goodstock/time-machine.js';
 import { GoodStockCore } from '../tools/goodstock/core.js';
 import { UsGoodStockCore } from '../tools/goodstock/us-core.js';
@@ -167,4 +168,28 @@ test('GoodStockUI renders TW & US Time Machine blocks including blind-test mode 
   const usBlindHtml = ui._renderTimeMachineBlock(usStock, 'US', { embedded: true });
   assert.ok(usBlindHtml.includes('揭曉未來股價'));
   assert.ok(!usBlindHtml.includes('+25.0%'));
+  assert.ok(usBlindHtml.includes('下一次財報倒數'));
+});
+
+test('getNextEarningsInfo computes countdown and imminent alert for both US and TW', () => {
+  const fixedNow = new Date('2026-05-10T00:00:00Z');
+
+  // US imminent (5 days left -> alert)
+  const usImm = getNextEarningsInfo({ nextEarningsDate: '2026-05-15' }, 'US', fixedNow);
+  assert.equal(usImm.dateStr, '2026-05-15');
+  assert.equal(usImm.daysLeft, 5);
+  assert.equal(usImm.isImminent, true);
+
+  // US missing
+  const usMiss = getNextEarningsInfo({}, 'US', fixedNow);
+  assert.equal(usMiss.dateStr, null);
+  assert.equal(usMiss.isImminent, false);
+
+  // TW statutory Q1 deadline (2026-05-15 -> 5 days left) + monthly revenue (2026-05-10 -> 0 days)
+  const twInfo = getNextEarningsInfo({}, 'TW', fixedNow);
+  assert.equal(twInfo.periodLabel, '2026Q1 季報');
+  assert.equal(twInfo.dateStr, '2026-05-15');
+  assert.equal(twInfo.daysLeft, 5);
+  assert.equal(twInfo.isImminent, true);
+  assert.equal(twInfo.nextRevDateStr, '2026-05-10');
 });

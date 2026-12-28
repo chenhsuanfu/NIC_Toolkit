@@ -338,6 +338,7 @@ export function evaluateTimeMachine(stock, opts = {}) {
 
   const grade = getConsistencyGrade(consistencyScore);
   const eventsDesc = [...events].reverse();
+  const nextEarnings = getNextEarningsInfo(stock, market, opts.now ? new Date(opts.now) : new Date());
 
   return {
     market,
@@ -348,7 +349,94 @@ export function evaluateTimeMachine(stock, opts = {}) {
     totalCount: events.length,
     counts: { aligned: alignedCount, lagging: laggingCount, leading: leadingCount, divergent: divergentCount },
     events: eventsDesc,
+    nextEarnings,
     hasPriceBacktest: rawBacktest.length > 0
+  };
+}
+
+/**
+ * Compute next financial report / earnings countdown for both TW & US stocks (zero extra API calls).
+ */
+export function getNextEarningsInfo(stock, market = 'TW', now = new Date()) {
+  const mkt = String(market || 'TW').toUpperCase();
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+
+  if (mkt === 'US') {
+    const raw = String(stock?.nextEarningsDate || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      return {
+        market: 'US',
+        periodLabel: '下季財報',
+        dateStr: null,
+        daysLeft: null,
+        isImminent: false,
+        statusText: '尚未公告／待更新',
+        secondaryText: null
+      };
+    }
+    const [y, m, d] = raw.split('-').map(Number);
+    const targetUtc = Date.UTC(y, m - 1, d);
+    const daysLeft = Math.round((targetUtc - todayUtc) / 86400000);
+    if (daysLeft < 0) {
+      return {
+        market: 'US',
+        periodLabel: '下季財報',
+        dateStr: raw,
+        daysLeft,
+        isImminent: false,
+        statusText: `前次預定 ${raw}（待更新下次日期）`,
+        secondaryText: null
+      };
+    }
+    const isImminent = daysLeft <= 7;
+    return {
+      market: 'US',
+      periodLabel: '下季財報',
+      dateStr: raw,
+      daysLeft,
+      isImminent,
+      statusText: daysLeft === 0 ? '今日公布！留意盤後波動' : `倒數 ${daysLeft} 天${isImminent ? '（財報波動警戒）' : ''}`,
+      secondaryText: null
+    };
+  }
+
+  // TW: Statutory quarterly deadlines (3/31, 5/15, 8/14, 11/14) & monthly revenue (10th)
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const d = now.getDate();
+
+  const qSchedule = [
+    { q: `${y - 1}Q4`, due: Date.UTC(y, 2, 31), dateStr: `${y}-03-31` },
+    { q: `${y}Q1`, due: Date.UTC(y, 4, 15), dateStr: `${y}-05-15` },
+    { q: `${y}Q2`, due: Date.UTC(y, 7, 14), dateStr: `${y}-08-14` },
+    { q: `${y}Q3`, due: Date.UTC(y, 10, 14), dateStr: `${y}-11-14` },
+    { q: `${y}Q4`, due: Date.UTC(y + 1, 2, 31), dateStr: `${y + 1}-03-31` }
+  ];
+  let nextQ = qSchedule[qSchedule.length - 1];
+  for (const item of qSchedule) {
+    if (item.due >= todayUtc) {
+      nextQ = item;
+      break;
+    }
+  }
+  const qDaysLeft = Math.max(0, Math.round((nextQ.due - todayUtc) / 86400000));
+
+  const nextRevDue = d <= 10 ? Date.UTC(y, m - 1, 10) : Date.UTC(y, m, 10);
+  const nextRevDate = new Date(nextRevDue);
+  const nextRevStr = `${nextRevDate.getUTCFullYear()}-${String(nextRevDate.getUTCMonth() + 1).padStart(2, '0')}-10`;
+  const revDaysLeft = Math.max(0, Math.round((nextRevDue - todayUtc) / 86400000));
+
+  const isImminent = qDaysLeft <= 7;
+  return {
+    market: 'TW',
+    periodLabel: `${nextQ.q} 季報`,
+    dateStr: nextQ.dateStr,
+    daysLeft: qDaysLeft,
+    isImminent,
+    statusText: qDaysLeft === 0 ? '今日法定截止' : `法定截止倒數 ${qDaysLeft} 天${isImminent ? '（即將公布）' : ''}`,
+    secondaryText: `下次月營收：${nextRevStr} 前（剩 ${revDaysLeft} 天）`,
+    nextRevDateStr: nextRevStr,
+    revDaysLeft
   };
 }
 

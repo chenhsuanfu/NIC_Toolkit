@@ -3712,6 +3712,15 @@ export class GoodStockUI {
       : '<div class="card" style="margin-bottom:14px;">';
     const wrapEnd = '</div>';
 
+    const nextInfo = report.nextEarnings || null;
+    const nextAdvice = report.consistencyScore === null
+      ? '歷史資料累積中，公布後可納入追蹤'
+      : report.consistencyScore >= 80
+        ? '歷史高度一致（基本面主導），本次財報值得重點追蹤'
+        : report.consistencyScore >= 55
+          ? '歷史中度一致，建議搭配均線趨勢觀察'
+          : '歷史低一致性（題材/籌碼主導），財報前後留意波動風險';
+
     return `
       ${wrapStart}
         <div class="card-header" style="flex-wrap:wrap; gap:8px; ${opts.embedded ? 'padding:0 0 8px 0;' : ''}">
@@ -3761,6 +3770,21 @@ export class GoodStockUI {
               </div>
             ` : ''}
           </div>
+
+          ${nextInfo ? `
+            <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid ${nextInfo.isImminent ? 'rgba(244,63,94,0.55)' : 'var(--border-color)'};">
+              <div class="text-muted" style="font-size:11.5px; margin-bottom:4px;">📅 下一次財報倒數（${nextInfo.periodLabel}）</div>
+              <div style="display:flex; align-items:baseline; gap:8px; flex-wrap:wrap;">
+                <span class="font-mono" style="font-size:18px; font-weight:800; color:${nextInfo.isImminent ? 'var(--accent-rose, #f43f5e)' : 'var(--text-main)'};">
+                  ${nextInfo.dateStr || '待公告'}
+                </span>
+                <span class="pill ${nextInfo.isImminent ? 'pill-rose' : 'pill-amber'}" style="font-size:11px;">
+                  ${nextInfo.statusText}
+                </span>
+              </div>
+              ${nextInfo.secondaryText ? `<div class="text-muted" style="font-size:11.5px; margin-top:4px;">${nextInfo.secondaryText}</div>` : ''}
+            </div>
+          ` : ''}
         </div>
 
         ${!report.hasPriceBacktest ? `
@@ -3783,6 +3807,16 @@ export class GoodStockUI {
               </tr>
             </thead>
             <tbody>
+              ${nextInfo ? `
+                <tr style="background:rgba(59,130,246,0.07);">
+                  <td class="font-mono" style="font-weight:700; color:var(--accent-blue);">🔮 ${nextInfo.periodLabel}</td>
+                  <td class="font-mono" style="font-weight:700;">${nextInfo.dateStr || '尚未公告'}</td>
+                  <td><span class="pill ${nextInfo.isImminent ? 'pill-rose' : ''}" style="font-size:11px;">待公布 · ${nextInfo.statusText}</span></td>
+                  <td class="text-muted" style="font-size:12px;">${nextAdvice}</td>
+                  ${isUs ? '<td class="font-mono text-muted" style="text-align:right;">—</td>' : ''}
+                  <td><span class="pill" style="font-size:11px;">⏳ 即將揭曉</span></td>
+                </tr>
+              ` : ''}
               ${report.events.length ? report.events.map((ev) => {
                 const rowKey = `${market}:${stock.code}:${ev.period}`;
                 const isHidden = this.tmBlindMode && !this.tmRevealedKeys.has(rowKey);
