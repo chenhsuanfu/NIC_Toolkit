@@ -257,7 +257,9 @@ test('Batch evaluation on real 503-stock us-universe-index.json runs fast with z
     assert.ok(container.innerHTML.includes('💎 公允價模型'));
     assert.ok(container.innerHTML.includes('id="us-fv-moat"'));
     assert.ok(container.innerHTML.includes('id="us-fv-growth"'));
+    assert.ok(container.innerHTML.includes('type="number"'));
     assert.ok(container.innerHTML.includes('id="us-fv-wacc"'));
+    assert.ok(container.innerHTML.includes('id="btn-us-fv-save"'));
     assert.ok(container.innerHTML.includes('data-ai-copy-prompt="US:AAPL"'));
     assert.ok(container.innerHTML.includes('data-ai-run-val="US:AAPL"'));
   } finally {

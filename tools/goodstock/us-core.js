@@ -529,11 +529,11 @@ export const UsGoodStockCore = {
     return partial || null;
   },
 
-  getEvaluatedStockByCode(code, styleKey = 'compounder') {
+  getEvaluatedStockByCode(code, styleKey = 'compounder', fairValueOverrides = null) {
     const raw = this.findStockInUniverse(code);
     if (!raw) return null;
     const refDate = raw.asOfDate || this._universeIndex?.asOfDate || null;
-    return this.evaluateStock(raw, styleKey, refDate, { excludeRed: false });
+    return this.evaluateStock(raw, styleKey, refDate, { excludeRed: false, fairValueOverrides: fairValueOverrides || {} });
   },
 
   /**
@@ -940,6 +940,9 @@ export const UsGoodStockCore = {
     const excludeRed = options.excludeRed !== false;
     const strictTrend = options.strictTrend !== false;
     const onlyFocus = Boolean(options.onlyFocus);
+    const fairValueOverridesMap = options.fairValueOverridesMap && typeof options.fairValueOverridesMap === 'object'
+      ? options.fairValueOverridesMap
+      : null;
     const meta = this.getMeta();
 
     if (!meta.loaded) {
@@ -966,7 +969,10 @@ export const UsGoodStockCore = {
     const evaluated = [];
     for (const s of rawStocks) {
       if (sectorFilter !== 'ALL' && s.sector !== sectorFilter) continue;
-      const ev = this.evaluateStock(s, styleKey, refDate, { excludeRed });
+      const ev = this.evaluateStock(s, styleKey, refDate, {
+        excludeRed,
+        fairValueOverrides: fairValueOverridesMap ? fairValueOverridesMap[s.code] : undefined
+      });
       if (healthFilter !== 'ALL' && ev.sop.healthColor !== healthFilter) continue;
       if (onlyImproving && !ev.sop.isImproving) continue;
       if (minStars > 0 && (!ev.fairValueModel?.applicable || (ev.fairValueModel.stars || 0) < minStars)) continue;

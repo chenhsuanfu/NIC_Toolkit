@@ -93,7 +93,7 @@ export class GoodStockUI {
     this.usSopExpandFocus = false;
     this.usSopInspectCode = null;
     this.usSopSearchQuery = '';
-    this.usFvOverrides = {};
+    this.usFvOverrides = this._loadUsFvOverrides();
     this.aiValCache = {};
     this.aiValLoadingKey = null;
     this.isFetchingUsLive = false;
@@ -849,6 +849,24 @@ export class GoodStockUI {
     `;
   }
 
+  _loadUsFvOverrides() {
+    try {
+      if (typeof localStorage === 'undefined') return {};
+      const raw = localStorage.getItem('nic_us_fv_overrides_v1');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  _saveUsFvOverrides() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem('nic_us_fv_overrides_v1', JSON.stringify(this.usFvOverrides || {}));
+    } catch (_) {}
+  }
+
   _renderAiValuationSection(market, stock) {
     const key = `${market}:${stock.code}`;
     const isLoading = this.aiValLoadingKey === key;
@@ -949,11 +967,14 @@ export class GoodStockUI {
 
         ${fv.applicable ? `
           <div style="padding:12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(255,255,255,0.02));">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
-              <strong style="font-size:12.5px;">🎛️ 互動參數微調（即時試算公允價）</strong>
-              ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-us-fv-reset" data-us-fv-code="${stock.code}">↺ 恢復自動推估</button>` : '<span class="text-muted" style="font-size:11px;">目前為系統自動推估參數</span>'}
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
+              <strong style="font-size:12.5px;">🎛️ 自訂估值參數（直接輸入並儲存）</strong>
+              <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-us-fv-save" data-us-fv-code="${stock.code}">💾 儲存並套用</button>
+                ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-us-fv-reset" data-us-fv-code="${stock.code}">↺ 恢復自動推估</button>` : '<span class="text-muted" style="font-size:11px;">目前為自動推估</span>'}
+              </div>
             </div>
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(180px, 1fr)); gap:12px; font-size:12px;">
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(165px, 1fr)); gap:10px; font-size:12px;">
               <label style="display:flex; flex-direction:column; gap:4px;">
                 <span>護城河等級（決定衰退期）</span>
                 <select class="form-select" id="us-fv-moat" data-us-fv-code="${stock.code}">
@@ -961,12 +982,12 @@ export class GoodStockUI {
                 </select>
               </label>
               <label style="display:flex; flex-direction:column; gap:4px;">
-                <span>前 5 年 FCF 年成長率：<strong class="font-mono">${fmtFixed(a.growthRatePct, 1, '%')}</strong></span>
-                <input type="range" id="us-fv-growth" data-us-fv-code="${stock.code}" min="-5" max="30" step="0.5" value="${a.growthRatePct ?? 10}" />
+                <span>前 5 年 FCF 年成長率 (%)</span>
+                <input type="number" class="form-input font-mono" id="us-fv-growth" data-us-fv-code="${stock.code}" inputmode="decimal" min="-10" max="35" step="0.1" value="${a.growthRatePct ?? 10}" />
               </label>
               <label style="display:flex; flex-direction:column; gap:4px;">
-                <span>折現率 WACC：<strong class="font-mono">${fmtFixed(a.discountRatePct, 1, '%')}</strong></span>
-                <input type="range" id="us-fv-wacc" data-us-fv-code="${stock.code}" min="6.5" max="14.0" step="0.5" value="${a.discountRatePct ?? 9.5}" />
+                <span>折現率 WACC (%)</span>
+                <input type="number" class="form-input font-mono" id="us-fv-wacc" data-us-fv-code="${stock.code}" inputmode="decimal" min="5.5" max="16.0" step="0.1" value="${a.discountRatePct ?? 9.5}" />
               </label>
             </div>
           </div>
@@ -1119,7 +1140,8 @@ export class GoodStockUI {
       onlyImproving: this.usSopOnlyImproving,
       onlyUndervalued: this.usSopOnlyUndervalued,
       excludeRed: this.usSopExcludeRed,
-      strictTrend: this.usSopStrictTrend
+      strictTrend: this.usSopStrictTrend,
+      fairValueOverridesMap: this.usFvOverrides
     });
     const meta = res.meta;
     const regime = res.marketRegime;
@@ -1192,7 +1214,7 @@ export class GoodStockUI {
     const inspectedStock = this.usSopInspectCode
       ? (focusAll.find((s) => s.code === this.usSopInspectCode) ||
         sortedItems.find((s) => s.code === this.usSopInspectCode) ||
-        UsGoodStockCore.getEvaluatedStockByCode(this.usSopInspectCode, this.usSopStyle) ||
+        UsGoodStockCore.getEvaluatedStockByCode(this.usSopInspectCode, this.usSopStyle, this.usFvOverrides[this.usSopInspectCode]) ||
         null)
       : null;
 
@@ -1402,7 +1424,7 @@ export class GoodStockUI {
                   </td>
                   <td class="font-mono" style="text-align:right; white-space:nowrap;">
                     ${s.fairValueModel?.applicable ? `
-                      <div style="font-weight:700;">$${fmtFixed(s.fairValueModel.fairValue, 1)} <span class="pill ${toneToPill(s.fairValueModel.starMeta?.tone)}" style="font-size:9.5px; padding:1px 5px;">${s.fairValueModel.stars}★</span></div>
+                      <div style="font-weight:700;">$${fmtFixed(s.fairValueModel.fairValue, 1)} <span class="pill ${toneToPill(s.fairValueModel.starMeta?.tone)}" style="font-size:9.5px; padding:1px 5px;">${s.fairValueModel.stars}★</span>${this.usFvOverrides[s.code] ? ' <span class="pill pill-blue" style="font-size:9px; padding:1px 4px;">自訂</span>' : ''}</div>
                       <div class="${s.fairValueModel.marginOfSafetyPct >= 5 ? 'text-emerald' : s.fairValueModel.marginOfSafetyPct < -15 ? 'text-rose' : 'text-muted'}" style="font-size:10.5px;">
                         ${s.fairValueModel.marginOfSafetyPct >= 0 ? `折價 ${s.fairValueModel.marginOfSafetyPct.toFixed(0)}%` : `溢價 ${Math.abs(s.fairValueModel.marginOfSafetyPct).toFixed(0)}%`}
                       </div>
@@ -3228,26 +3250,35 @@ export class GoodStockUI {
         rerender();
       });
     }
-    const bindUsFvInput = (sel, field, isNum = true) => {
-      const el = container.querySelector(sel);
-      if (el) {
-        el.addEventListener('change', (e) => {
-          const code = el.getAttribute('data-us-fv-code');
-          if (!code) return;
-          const prev = this.usFvOverrides[code] || {};
-          this.usFvOverrides[code] = { ...prev, [field]: isNum ? Number(e.target.value) : e.target.value };
-          rerender();
-        });
-      }
-    };
-    bindUsFvInput('#us-fv-moat', 'moat', false);
-    bindUsFvInput('#us-fv-growth', 'growthRatePct', true);
-    bindUsFvInput('#us-fv-wacc', 'discountRatePct', true);
+    const usFvSave = container.querySelector('#btn-us-fv-save');
+    if (usFvSave) {
+      usFvSave.addEventListener('click', () => {
+        const code = usFvSave.getAttribute('data-us-fv-code');
+        if (!code) return;
+        const moatEl = container.querySelector('#us-fv-moat');
+        const growthEl = container.querySelector('#us-fv-growth');
+        const waccEl = container.querySelector('#us-fv-wacc');
+        const next = {};
+        if (moatEl?.value && MOAT_META[moatEl.value]) next.moat = moatEl.value;
+        const gVal = Number(growthEl?.value);
+        if (Number.isFinite(gVal)) next.growthRatePct = gVal;
+        const wVal = Number(waccEl?.value);
+        if (Number.isFinite(wVal)) next.discountRatePct = wVal;
+        this.usFvOverrides[code] = next;
+        this._saveUsFvOverrides();
+        if (showToast) showToast(`💾 已儲存 ${code} 公允價參數並同步更新列表`);
+        rerender();
+      });
+    }
     const usFvReset = container.querySelector('#btn-us-fv-reset');
     if (usFvReset) {
       usFvReset.addEventListener('click', () => {
         const code = usFvReset.getAttribute('data-us-fv-code');
-        if (code) delete this.usFvOverrides[code];
+        if (code) {
+          delete this.usFvOverrides[code];
+          this._saveUsFvOverrides();
+          if (showToast) showToast(`↺ 已恢復 ${code} 自動推估參數`);
+        }
         rerender();
       });
     }
@@ -3311,7 +3342,8 @@ export class GoodStockUI {
         if (isFiniteNum(aiRes.suggestedGrowthPct)) next.growthRatePct = Number(aiRes.suggestedGrowthPct);
         if (isFiniteNum(aiRes.suggestedWaccPct)) next.discountRatePct = Number(aiRes.suggestedWaccPct);
         this.usFvOverrides[code] = next;
-        if (showToast) showToast(`✨ 已套用 AI 建議參數重算 ${code} 公允價`);
+        this._saveUsFvOverrides();
+        if (showToast) showToast(`✨ 已套用並儲存 AI 建議參數重算 ${code} 公允價`);
         rerender();
       });
     });
