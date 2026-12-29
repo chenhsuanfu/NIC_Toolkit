@@ -4,6 +4,12 @@ import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorning
 import { HORIZON_OPTIONS } from './time-machine.js';
 import { GasApiClient } from '../../core/api-client.js';
 
+const fmtPriceDate = (stock) => {
+  const raw = stock?.asOfDate || stock?.lastPriceDate || stock?.priceUpdatedAt || '';
+  const m = String(raw).match(/\d{4}-\d{2}-\d{2}/);
+  return m ? m[0] : '';
+};
+
 const isFiniteNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v));
 const fmtFixed = (v, d = 2, suffix = '') => (isFiniteNum(v) ? `${Number(v).toFixed(d)}${suffix}` : '—');
 const fmtSignedPct = (v, d = 2) => {
@@ -969,7 +975,7 @@ export class GoodStockUI {
             <div class="font-mono" style="font-size:20px; font-weight:800; color:var(--accent-blue); margin-top:2px;">
               ${fv.applicable ? `$${fmtFixed(fv.fairValue, 2)}` : '不適用 DCF'}
             </div>
-            <div class="text-muted" style="font-size:11px;">現價 $${fmtFixed(stock.price, 2)} ${fv.applicable ? `· P/FV ${fmtFixed(fv.priceToFairValue, 2)}x` : ''}</div>
+            <div class="text-muted" style="font-size:11px;">現價 $${fmtFixed(stock.price, 2)}${fmtPriceDate(stock) ? ` (${fmtPriceDate(stock)})` : ''} ${fv.applicable ? `· P/FV ${fmtFixed(fv.priceToFairValue, 2)}x` : ''}</div>
           </div>
           <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
             <div class="text-muted" style="font-size:11px;">安全邊際 / 評級</div>
@@ -1113,7 +1119,7 @@ export class GoodStockUI {
                 <div>${fh.changeSummary || '—'}</div>
               </div>
               <div style="display:flex; flex-wrap:wrap; gap:6px; font-size:11.5px;">
-                <span class="pill">現價 $${fmtFixed(stock.price, 2)}</span>
+                <span class="pill">現價 $${fmtFixed(stock.price, 2)}${fmtPriceDate(stock) ? ` (${fmtPriceDate(stock)})` : ''}</span>
                 <span class="pill">RS ${stock.rsRating ?? '—'}</span>
                 <span class="pill">50MA 乖離 ${fmtSignedPct(stock.distMa50Pct, 1)}</span>
                 <span class="pill">Fwd PE ${fmtFixed(stock.forwardPe, 1)}</span>
@@ -1464,7 +1470,10 @@ export class GoodStockUI {
                       </div>
                     ` : '<span class="text-muted" style="font-size:11px;">不適用 DCF</span>'}
                   </td>
-                  <td class="font-mono" style="text-align:right;">$${fmtFixed(s.price, 2)}</td>
+                  <td class="font-mono" style="text-align:right; white-space:nowrap;">
+                    <div>$${fmtFixed(s.price, 2)}</div>
+                    ${fmtPriceDate(s) ? `<div class="text-muted" style="font-size:10px;">${fmtPriceDate(s)}</div>` : ''}
+                  </td>
                   <td class="font-mono" style="text-align:right; font-weight:700;">
                     <span class="${(s.rsRating || 0) >= 80 ? 'text-emerald' : ''}">${s.rsRating ?? '—'}</span>
                   </td>
@@ -1513,7 +1522,7 @@ export class GoodStockUI {
                 </div>
                 <div class="m-stock-row2">
                   <span class="font-mono">體質 <b>${fmtFixed(s.sop.avgScore, 1)}</b>/5 · RS <b>${s.rsRating ?? '—'}</b> · 50MA ${fmtSignedPct(s.distMa50Pct, 1)}</span>
-                  <span class="font-mono">$${fmtFixed(s.price, 2)}</span>
+                  <span class="font-mono">$${fmtFixed(s.price, 2)}${fmtPriceDate(s) ? ` <span class="text-muted" style="font-size:10px;">(${fmtPriceDate(s).slice(5)})</span>` : ''}</span>
                 </div>
               </summary>
               <div class="m-stock-detail">
@@ -1554,7 +1563,7 @@ export class GoodStockUI {
               <span style="font-weight:700;">${stock.name}</span>
               <span class="pill">${stock.industry || '—'}</span>
               <span class="pill">六大 ${fmtFixed(avgSix, 2)}★</span>
-              <span class="pill font-mono">$${fmtNum(stock.price, 1)}</span>
+              <span class="pill font-mono">$${fmtNum(stock.price, 1)}${fmtPriceDate(stock) ? ` (${fmtPriceDate(stock)})` : ''}</span>
             </div>
             <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
               ${hasNav ? `
@@ -1755,9 +1764,9 @@ export class GoodStockUI {
                         </div>
                       ` : `<span class="text-muted" style="font-size:11px;">${s.fairValueModel?.modelType || '不適用'}</span>`}
                     </td>
-                    <td class="font-mono" style="text-align:right;">
+                    <td class="font-mono" style="text-align:right; white-space:nowrap;">
                       <div style="font-weight:700;">$${fmtNum(s.price, 1)}</div>
-                      <div class="text-muted" style="font-size:11px;">PE ${fmtFixed(s.pe, 1)}</div>
+                      <div class="text-muted" style="font-size:10.5px;">PE ${fmtFixed(s.pe, 1)}${fmtPriceDate(s) ? ` · ${fmtPriceDate(s).slice(5)}` : ''}</div>
                     </td>
                     <td>
                       <div style="display:flex; flex-wrap:wrap; gap:4px;">
@@ -2244,7 +2253,7 @@ export class GoodStockUI {
               <span class="pill ${starPillCls}" style="font-size:11px; font-weight:700;">${fv.starMeta.label} ${fv.starMeta.short}</span>
             ` : `<span class="text-muted" style="font-size:12px;">不適用</span>`}
           </div>
-          <div class="text-muted" style="font-size:11.5px;">${mosTxt}</div>
+          <div class="text-muted" style="font-size:11.5px;">現價 $${fmtNum(stock.price, 1)}${fmtPriceDate(stock) ? ` (${fmtPriceDate(stock)})` : ''} · ${mosTxt}</div>
         </div>
         <div class="text-muted" style="font-size:11.5px; margin-top:4px;">${fv.reason}</div>
         ${cycleBanner}
