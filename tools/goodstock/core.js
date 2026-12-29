@@ -1284,16 +1284,27 @@ export const GoodStockCore = {
       }
     }
 
-    // 6. Compute Fair Value by Archetype
+    // 6. Compute Fair Value by Archetype (supports custom fairPe / fairPb overrides)
     const bvps = pb ? (price / pb) : null;
     const yieldValue = (divYield && divYield >= 3.0) ? ((price * (divYield / 100)) / 0.05) : null;
+    const customFairPe = overrides.fairPe !== undefined && overrides.fairPe !== null && overrides.fairPe !== '' && Number(overrides.fairPe) > 0
+      ? clamp(Number(overrides.fairPe), 1, 80)
+      : null;
+    const customFairPb = overrides.fairPb !== undefined && overrides.fairPb !== null && overrides.fairPb !== '' && Number(overrides.fairPb) > 0
+      ? clamp(Number(overrides.fairPb), 0.2, 15)
+      : null;
+
     let fairValueRaw = null;
     let modelType = '';
     let reason = '';
+    let usedFairPe = null;
+    let usedFairPb = null;
 
     if (archetype === 'FIN_CONST') {
       const roePct = (ttmEps && ttmEps > 0 && bvps && bvps > 0) ? (ttmEps / bvps) * 100 : 10;
-      const fairPb = clamp(roePct / 10, 0.8, 2.2);
+      const defaultFairPb = round2(clamp(roePct / 10, 0.8, 2.2));
+      const fairPb = customFairPb ?? defaultFairPb;
+      usedFairPb = fairPb;
       const pbValue = bvps ? bvps * fairPb : null;
       if (pbValue && yieldValue) {
         fairValueRaw = pbValue * 0.6 + yieldValue * 0.4;
@@ -1309,20 +1320,26 @@ export const GoodStockCore = {
         reason = `依 5% 目標殖利率推估合理價`;
       }
     } else if (archetype === 'CYCLICAL') {
-      const cycPe = clamp(10 + (avgSix !== null && avgSix >= 3.0 ? 2 : 0), 9, 13);
+      const defaultCycPe = clamp(10 + (avgSix !== null && avgSix >= 3.0 ? 2 : 0), 9, 13);
+      const cycPe = customFairPe ?? defaultCycPe;
+      const cycPb = customFairPb ?? 1.15;
+      usedFairPe = cycPe;
+      usedFairPb = cycPb;
       const epsValue = (normEps && normEps > 0) ? (normEps * cycPe) : null;
-      const pbAnchor = bvps ? (bvps * 1.15) : null;
+      const pbAnchor = bvps ? (bvps * cycPb) : null;
       if (epsValue && pbAnchor) {
         fairValueRaw = epsValue * 0.55 + pbAnchor * 0.45;
         modelType = '景氣循環常態化';
-        reason = `近 8 季常態 EPS ${normEps.toFixed(2)} × ${cycPe}x (55%) ＋ PB 淨值錨 (45%)`;
+        reason = `近 8 季常態 EPS ${normEps.toFixed(2)} × ${cycPe.toFixed(1)}x (55%) ＋ ${cycPb.toFixed(2)}x PB 淨值錨 (45%)`;
       } else if (pbAnchor) {
         fairValueRaw = pbAnchor;
         modelType = '景氣循環 PB 淨值錨';
-        reason = `獲利波動大，改以 1.15x 淨值 (${bvps.toFixed(1)} 元) 作為循環公允錨`;
+        reason = `獲利波動大，改以 ${cycPb.toFixed(2)}x 淨值 (${bvps.toFixed(1)} 元) 作為循環公允錨`;
       }
     } else if (archetype === 'TECH_CAPEX') {
-      const fairPe = clamp(12 + Math.max(0, growthRatePct) * 0.45 + (avgSix !== null && avgSix >= 3.0 ? 2.5 : avgSix !== null && avgSix >= 2.5 ? 1 : 0), 11, 22);
+      const defaultFairPe = round2(clamp(12 + Math.max(0, growthRatePct) * 0.45 + (avgSix !== null && avgSix >= 3.0 ? 2.5 : avgSix !== null && avgSix >= 2.5 ? 1 : 0), 11, 22));
+      const fairPe = customFairPe ?? defaultFairPe;
+      usedFairPe = fairPe;
       const peValue = (ttmEps && ttmEps > 0) ? (ttmEps * fairPe) : null;
       const dcfValue = runTwDcf(fcfPerShare, growthRatePct, waccPct, fadeYears);
       if (peValue && dcfValue) {
@@ -1340,14 +1357,16 @@ export const GoodStockCore = {
       }
     } else {
       // CASH_COW
-      const steadyPe = clamp(12 + Math.max(0, growthRatePct) * 0.35 + (avgSix !== null && avgSix >= 3.0 ? 2 : 0), 10, 20);
+      const defaultSteadyPe = round2(clamp(12 + Math.max(0, growthRatePct) * 0.35 + (avgSix !== null && avgSix >= 3.0 ? 2 : 0), 10, 20));
+      const steadyPe = customFairPe ?? defaultSteadyPe;
+      usedFairPe = steadyPe;
       const peValue = (ttmEps && ttmEps > 0) ? (ttmEps * steadyPe) : null;
       const anchorVal = (peValue && yieldValue) ? (peValue * 0.65 + yieldValue * 0.35) : (peValue || yieldValue);
       const dcfValue = runTwDcf(fcfPerShare, growthRatePct, waccPct, fadeYears);
       if (dcfValue && anchorVal) {
         fairValueRaw = dcfValue * 0.60 + anchorVal * 0.40;
         modelType = '穩健DCF+PE混合';
-        reason = `2年平滑 3-Stage DCF (60%) ＋ 合理 PE/殖利率 (40%)`;
+        reason = `2年平滑 3-Stage DCF (60%) ＋ 合理 PE ${steadyPe.toFixed(1)}x / 殖利率 (40%)`;
       } else if (dcfValue) {
         fairValueRaw = dcfValue;
         modelType = '2年平滑 DCF';
@@ -1401,6 +1420,8 @@ export const GoodStockCore = {
       cycleAlert,
       assumptions: {
         moat: moatKey,
+        fairPe: usedFairPe,
+        fairPb: usedFairPb,
         growthRatePct,
         discountRatePct: waccPct,
         fadeYears,
@@ -1447,7 +1468,7 @@ export const GoodStockCore = {
   /**
    * 4-Step Winning Stock SOP Funnel (Fundamental x Momentum x Institutional Chip x TW Fair Value)
    */
-  runFourStepSop(state, { style = 'golden', requireMomentum = false, onlyUndervalued = false, minStars = 0, limit = 20 } = {}) {
+  runFourStepSop(state, { style = 'golden', requireMomentum = false, onlyUndervalued = false, minStars = 0, fairValueOverridesMap = null, limit = 20 } = {}) {
     const universe = this.getEnrichedUniverse(state);
     const baseline = this.getUniverseBaselinePeriods(state);
     const starFloor = Number(minStars) > 0 ? Number(minStars) : (onlyUndervalued ? 4 : 0);
@@ -1495,7 +1516,7 @@ export const GoodStockCore = {
       if (hasMomentumOrChip) momentumCount += 1;
       if (requireMomentum && !hasMomentumOrChip) continue;
 
-      const fairValueModel = this.estimateTwFairValue(s);
+      const fairValueModel = this.estimateTwFairValue(s, fairValueOverridesMap ? fairValueOverridesMap[s.code] : undefined);
       if (starFloor > 0 && (!fairValueModel.applicable || (fairValueModel.stars || 0) < starFloor)) continue;
 
       // Valuation status driven by TW Fair Value + Cyclical Position Alert

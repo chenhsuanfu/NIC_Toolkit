@@ -94,6 +94,7 @@ export class GoodStockUI {
     this.usSopInspectCode = null;
     this.usSopSearchQuery = '';
     this.usFvOverrides = this._loadUsFvOverrides();
+    this.twFvOverrides = this._loadTwFvOverrides();
     this.aiValCache = {};
     this.aiValLoadingKey = null;
     this.isFetchingUsLive = false;
@@ -121,6 +122,7 @@ export class GoodStockUI {
     this.sopStyle = 'golden'; // 'golden' | 'inflection' | 'defensive'
     this.sopRequireMomentum = false;
     this.sopOnlyUndervalued = false;
+    this.twSopInspectCode = null;
 
     this.strongFilters = {
       scope: 'ALL',
@@ -236,6 +238,10 @@ export class GoodStockUI {
   handleEscape() {
     if (this.usSopInspectCode) {
       this.usSopInspectCode = null;
+      return true;
+    }
+    if (this.twSopInspectCode) {
+      this.twSopInspectCode = null;
       return true;
     }
     if (this.showMaintenancePanel) {
@@ -864,6 +870,24 @@ export class GoodStockUI {
     try {
       if (typeof localStorage === 'undefined') return;
       localStorage.setItem('nic_us_fv_overrides_v1', JSON.stringify(this.usFvOverrides || {}));
+    } catch (_) {}
+  }
+
+  _loadTwFvOverrides() {
+    try {
+      if (typeof localStorage === 'undefined') return {};
+      const raw = localStorage.getItem('nic_tw_fv_overrides_v1');
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  _saveTwFvOverrides() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem('nic_tw_fv_overrides_v1', JSON.stringify(this.twFvOverrides || {}));
     } catch (_) {}
   }
 
@@ -1502,14 +1526,94 @@ export class GoodStockUI {
     `;
   }
 
+  _renderTwSopInspectModal(stock, navCodes = []) {
+    if (!stock) return '';
+    const idx = navCodes.indexOf(stock.code);
+    const hasNav = idx >= 0 && navCodes.length > 1;
+    const prevCode = hasNav && idx > 0 ? navCodes[idx - 1] : null;
+    const nextCode = hasNav && idx < navCodes.length - 1 ? navCodes[idx + 1] : null;
+    const avgSix = stock.sixEval?.current?.avgScore;
+    const q4 = (stock.quarters || []).slice(-4).reverse();
+
+    return `
+      <div id="tw-sop-modal-backdrop" style="position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.78); display:flex; align-items:flex-start; justify-content:center; padding:calc(64px + env(safe-area-inset-top, 0px)) 12px calc(18px + env(safe-area-inset-bottom, 0px)) 12px;">
+        <div class="card" id="tw-sop-modal-dialog" role="dialog" aria-modal="true" aria-label="${stock.code} 台股公允價快覽" style="width:100%; max-width:760px; max-height:calc(100dvh - 88px - env(safe-area-inset-top, 0px)); display:flex; flex-direction:column; overflow:hidden; margin:0; padding:0; background:var(--bg-card, #161f33); border:1px solid var(--accent-blue); box-shadow:0 20px 50px rgba(0,0,0,0.55);">
+          <div class="card-header" style="flex-shrink:0; flex-wrap:wrap; gap:8px; margin:0; padding:12px 14px; background:var(--bg-card, #161f33); border-bottom:1px solid var(--border-color);">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="font-mono" style="font-size:18px; font-weight:800; color:var(--accent-blue);">${stock.code}</span>
+              <span style="font-weight:700;">${stock.name}</span>
+              <span class="pill">${stock.industry || '—'}</span>
+              <span class="pill">六大 ${fmtFixed(avgSix, 2)}★</span>
+              <span class="pill font-mono">$${fmtNum(stock.price, 1)}</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              ${hasNav ? `
+                <button type="button" class="btn btn-ghost btn-sm" data-tw-sop-nav="${prevCode || ''}" ${prevCode ? '' : 'disabled'}>◀ 上一檔</button>
+                <span class="font-mono text-muted" style="font-size:11.5px;">${idx + 1} / ${navCodes.length}</span>
+                <button type="button" class="btn btn-ghost btn-sm" data-tw-sop-nav="${nextCode || ''}" ${nextCode ? '' : 'disabled'}>下一檔 ▶</button>
+              ` : ''}
+              <button type="button" class="btn btn-ghost btn-sm" data-open-stock="${stock.code}">↗ 完整健診頁</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-tw-sop-close-inspect">✕ 關閉</button>
+            </div>
+          </div>
+          <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
+            <div style="display:flex; flex-wrap:wrap; gap:6px; font-size:11.5px;">
+              <span class="pill">SOP 評分 ${stock.sopScore ?? '—'} 分</span>
+              <span class="pill">PE ${fmtFixed(stock.pe, 1)}</span>
+              <span class="pill">PB ${fmtFixed(stock.pb, 2)}</span>
+              <span class="pill">殖利率 ${fmtFixed(stock.yield, 2, '%')}</span>
+              <span class="pill">市值 ${fmtFixed(stock.marketCap, 1)} 億</span>
+            </div>
+            ${this._renderTwFairValueBanner(stock)}
+            ${q4.length ? `
+              <div style="margin-top:12px;">
+                <div style="font-size:12px; font-weight:700; margin-bottom:6px;">📊 近 4 季財報摘要</div>
+                <div class="table-wrap">
+                  <table class="data-table" style="font-size:11.5px;">
+                    <thead>
+                      <tr>
+                        <th>季度</th>
+                        <th style="text-align:right;">營收 (M)</th>
+                        <th style="text-align:right;">營收 YoY</th>
+                        <th style="text-align:right;">營益率</th>
+                        <th style="text-align:right;">EPS</th>
+                        <th style="text-align:right;">累計 FCF (M)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${q4.map((q) => `
+                        <tr>
+                          <td class="font-mono" style="font-weight:700;">${q.q}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtNum(q.revM, 0)}</td>
+                          <td class="font-mono ${pctToneClass(q.revYoY)}" style="text-align:right;">${fmtSignedPct(q.revYoY, 1)}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtFixed(q.opMargin, 1, '%')}</td>
+                          <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(q.eps, 2)}</td>
+                          <td class="font-mono" style="text-align:right;">${fmtNum(q.fcfM, 0)}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
   _renderSopGuideScreener(state) {
     const sop = GoodStockCore.runFourStepSop(state, {
       style: this.sopStyle,
       requireMomentum: this.sopRequireMomentum,
       onlyUndervalued: this.sopOnlyUndervalued,
+      fairValueOverridesMap: this.twFvOverrides,
       limit: 20
     });
     this.lastScreenerCodes = sop.items.map((s) => s.code);
+    const inspectedTw = this.twSopInspectCode
+      ? (sop.items.find((s) => s.code === this.twSopInspectCode) || null)
+      : null;
 
     // Read Step 1 market temperature from TWSE Radar localStorage cache safely
     let radarScore = null;
@@ -1591,6 +1695,7 @@ export class GoodStockUI {
       </div>
 
       <!-- Step 4 Actionable Candidate List -->
+      ${inspectedTw ? this._renderTwSopInspectModal(inspectedTw, sop.items.map((x) => x.code)) : ''}
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div>
@@ -1626,7 +1731,7 @@ export class GoodStockUI {
                   <tr>
                     <td class="font-mono" style="font-weight:700; color:var(--text-muted);">#${idx + 1}</td>
                     <td>
-                      <a href="javascript:void(0)" data-open-stock="${s.code}" class="font-mono" style="color:var(--accent-blue); font-weight:700; text-decoration:none;">${s.code} ${s.name}</a>
+                      <button type="button" data-tw-sop-inspect="${s.code}" class="font-mono" style="background:none; border:none; padding:0; cursor:pointer; color:var(--accent-blue); font-weight:700; text-align:left;">${s.code} ${s.name}</button>
                       <div class="text-muted" style="font-size:11px;">${s.industry}</div>
                     </td>
                     <td class="font-mono" style="text-align:right;">
@@ -1634,7 +1739,7 @@ export class GoodStockUI {
                     </td>
                     <td class="font-mono" style="text-align:right; white-space:nowrap;">
                       ${s.fairValueModel?.applicable ? `
-                        <div style="font-weight:700;">$${fmtNum(s.fairValueModel.fairValue, 1)} <span class="pill ${s.fairValueModel.starMeta?.tone === 'emerald' ? 'pill-emerald' : s.fairValueModel.starMeta?.tone === 'rose' ? 'pill-rose' : s.fairValueModel.starMeta?.tone === 'amber' ? 'pill-amber' : 'pill-blue'}" style="font-size:9.5px; padding:1px 5px;">${s.fairValueModel.stars}★</span></div>
+                        <div style="font-weight:700;">$${fmtNum(s.fairValueModel.fairValue, 1)} <span class="pill ${s.fairValueModel.starMeta?.tone === 'emerald' ? 'pill-emerald' : s.fairValueModel.starMeta?.tone === 'rose' ? 'pill-rose' : s.fairValueModel.starMeta?.tone === 'amber' ? 'pill-amber' : 'pill-blue'}" style="font-size:9.5px; padding:1px 5px;">${s.fairValueModel.stars}★</span>${this.twFvOverrides[s.code] ? ' <span class="pill pill-blue" style="font-size:9px; padding:1px 4px;">自訂</span>' : ''}</div>
                         <div class="${s.fairValueModel.marginOfSafetyPct >= 5 ? 'text-emerald' : s.fairValueModel.marginOfSafetyPct < -15 ? 'text-rose' : 'text-muted'}" style="font-size:10.5px;">
                           ${s.fairValueModel.marginOfSafetyPct >= 0 ? `折價 ${s.fairValueModel.marginOfSafetyPct.toFixed(0)}%` : `溢價 ${Math.abs(s.fairValueModel.marginOfSafetyPct).toFixed(0)}%`} · ${s.fairValueModel.modelType}
                         </div>
@@ -2096,8 +2201,11 @@ export class GoodStockUI {
   }
 
   _renderTwFairValueBanner(stock) {
-    const fv = GoodStockCore.estimateTwFairValue(stock);
+    const ov = this.twFvOverrides[stock.code] || {};
+    const hasCustom = Object.keys(ov).length > 0;
+    const fv = GoodStockCore.estimateTwFairValue(stock, ov);
     if (!fv) return '';
+    const a = fv.assumptions || {};
     const starPillCls = fv.starMeta?.tone === 'emerald' ? 'pill-emerald'
       : fv.starMeta?.tone === 'rose' ? 'pill-rose'
         : fv.starMeta?.tone === 'amber' ? 'pill-amber'
@@ -2114,12 +2222,17 @@ export class GoodStockUI {
       </div>
     ` : '';
 
+    const showPe = fv.archetype !== 'FIN_CONST';
+    const showPb = fv.archetype === 'FIN_CONST' || fv.archetype === 'CYCLICAL';
+    const showDcf = fv.archetype === 'TECH_CAPEX' || fv.archetype === 'CASH_COW';
+
     return `
       <div id="tw-fair-value-card" style="margin-top:10px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
           <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
             <span style="font-size:12px; font-weight:700;">💎 台股產業分流公允價</span>
             <span class="pill" style="font-size:11px;">${fv.modelType}</span>
+            ${hasCustom ? `<span class="pill pill-blue" style="font-size:10.5px;">自訂參數</span>` : ''}
             ${fv.applicable ? `
               <span class="font-mono" style="font-size:16px; font-weight:800; color:var(--accent-blue);">$${fmtNum(fv.fairValue, 1)}</span>
               <span class="pill ${starPillCls}" style="font-size:11px; font-weight:700;">${fv.starMeta.label} ${fv.starMeta.short}</span>
@@ -2129,6 +2242,41 @@ export class GoodStockUI {
         </div>
         <div class="text-muted" style="font-size:11.5px; margin-top:4px;">${fv.reason}</div>
         ${cycleBanner}
+        ${fv.applicable ? `
+          <div style="margin-top:8px; padding:10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(255,255,255,0.02));">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+              <strong style="font-size:12px;">🎛️ 自訂估值參數（直接輸入並儲存）</strong>
+              <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-tw-fv-save" data-tw-fv-code="${stock.code}">💾 儲存並套用</button>
+                ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-tw-fv-reset" data-tw-fv-code="${stock.code}">↺ 恢復自動推估</button>` : '<span class="text-muted" style="font-size:11px;">目前為自動推估</span>'}
+              </div>
+            </div>
+            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:8px; font-size:11.5px;">
+              ${showPe ? `
+                <label style="display:flex; flex-direction:column; gap:3px;">
+                  <span>合理 PE (倍)</span>
+                  <input type="number" class="form-input font-mono" id="tw-fv-pe" data-tw-fv-code="${stock.code}" inputmode="decimal" min="1" max="80" step="0.5" value="${a.fairPe ?? ''}" />
+                </label>
+              ` : ''}
+              ${showPb ? `
+                <label style="display:flex; flex-direction:column; gap:3px;">
+                  <span>合理 PB (倍)</span>
+                  <input type="number" class="form-input font-mono" id="tw-fv-pb" data-tw-fv-code="${stock.code}" inputmode="decimal" min="0.2" max="15" step="0.05" value="${a.fairPb ?? ''}" />
+                </label>
+              ` : ''}
+              ${showDcf ? `
+                <label style="display:flex; flex-direction:column; gap:3px;">
+                  <span>前 5 年成長率 (%)</span>
+                  <input type="number" class="form-input font-mono" id="tw-fv-growth" data-tw-fv-code="${stock.code}" inputmode="decimal" min="-10" max="25" step="0.5" value="${a.growthRatePct ?? ''}" />
+                </label>
+                <label style="display:flex; flex-direction:column; gap:3px;">
+                  <span>折現率 WACC (%)</span>
+                  <input type="number" class="form-input font-mono" id="tw-fv-wacc" data-tw-fv-code="${stock.code}" inputmode="decimal" min="6.0" max="15.0" step="0.1" value="${a.discountRatePct ?? ''}" />
+                </label>
+              ` : ''}
+            </div>
+          </div>
+        ` : ''}
         ${this._renderAiValuationSection('TW', stock)}
       </div>
     `;
@@ -3498,6 +3646,70 @@ export class GoodStockUI {
     if (sopUndervalCheck) {
       sopUndervalCheck.addEventListener('change', (e) => {
         this.sopOnlyUndervalued = Boolean(e.target.checked);
+        rerender();
+      });
+    }
+    container.querySelectorAll('[data-tw-sop-inspect]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.getAttribute('data-tw-sop-inspect');
+        this.twSopInspectCode = this.twSopInspectCode === code ? null : code;
+        rerender();
+      });
+    });
+    const twSopClose = container.querySelector('#btn-tw-sop-close-inspect');
+    if (twSopClose) {
+      twSopClose.addEventListener('click', () => {
+        this.twSopInspectCode = null;
+        rerender();
+      });
+    }
+    const twSopBackdrop = container.querySelector('#tw-sop-modal-backdrop');
+    if (twSopBackdrop) {
+      twSopBackdrop.addEventListener('click', (e) => {
+        if (e.target === twSopBackdrop) {
+          this.twSopInspectCode = null;
+          rerender();
+        }
+      });
+    }
+    container.querySelectorAll('[data-tw-sop-nav]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const nextCode = btn.getAttribute('data-tw-sop-nav');
+        if (nextCode) {
+          this.twSopInspectCode = nextCode;
+          rerender();
+        }
+      });
+    });
+    const twFvSave = container.querySelector('#btn-tw-fv-save');
+    if (twFvSave) {
+      twFvSave.addEventListener('click', () => {
+        const code = twFvSave.getAttribute('data-tw-fv-code');
+        if (!code) return;
+        const next = {};
+        const peEl = container.querySelector('#tw-fv-pe');
+        const pbEl = container.querySelector('#tw-fv-pb');
+        const gEl = container.querySelector('#tw-fv-growth');
+        const wEl = container.querySelector('#tw-fv-wacc');
+        if (peEl && peEl.value !== '' && Number.isFinite(Number(peEl.value))) next.fairPe = Number(peEl.value);
+        if (pbEl && pbEl.value !== '' && Number.isFinite(Number(pbEl.value))) next.fairPb = Number(pbEl.value);
+        if (gEl && gEl.value !== '' && Number.isFinite(Number(gEl.value))) next.growthRatePct = Number(gEl.value);
+        if (wEl && wEl.value !== '' && Number.isFinite(Number(wEl.value))) next.discountRatePct = Number(wEl.value);
+        this.twFvOverrides[code] = next;
+        this._saveTwFvOverrides();
+        if (showToast) showToast(`💾 已儲存台股 ${code} 公允價參數並同步更新 SOP`);
+        rerender();
+      });
+    }
+    const twFvReset = container.querySelector('#btn-tw-fv-reset');
+    if (twFvReset) {
+      twFvReset.addEventListener('click', () => {
+        const code = twFvReset.getAttribute('data-tw-fv-code');
+        if (code) {
+          delete this.twFvOverrides[code];
+          this._saveTwFvOverrides();
+          if (showToast) showToast(`↺ 已恢復台股 ${code} 自動推估參數`);
+        }
         rerender();
       });
     }

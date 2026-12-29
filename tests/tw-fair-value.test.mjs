@@ -53,6 +53,31 @@ test('estimateTwFairValue excludes ETFs and routes 4 archetypes cleanly', () => 
   assert.equal(bank.applicable, true);
   assert.equal(bank.archetype, 'FIN_CONST');
   assert.ok(bank.fairValue > 15 && bank.fairValue < 40);
+
+  // Custom fairPe & fairPb overrides change fairValue predictably
+  const techCustom = GoodStockCore.estimateTwFairValue({
+    code: '2330',
+    industry: '半導體業',
+    price: 950,
+    quarters: [
+      { q: '2025Q4', eps: 11.5, opMargin: 45, fcfM: -50000 },
+      { q: '2026Q1', eps: 11.8, opMargin: 46, fcfM: -10000 },
+      { q: '2026Q2', eps: 12.2, opMargin: 47, fcfM: -20000 },
+      { q: '2026Q3', eps: 12.5, opMargin: 48, fcfM: -30000 }
+    ]
+  }, { fairPe: 25 });
+  assert.equal(techCustom.assumptions.fairPe, 25);
+  assert.equal(techCustom.fairValue, 1200);
+
+  const bankCustom = GoodStockCore.estimateTwFairValue({
+    code: '2884',
+    industry: '金融保險業',
+    price: 28,
+    pb: 1.4, // bvps = 20
+    quarters: [{ q: '2026Q3', eps: 0.5 }]
+  }, { fairPb: 1.8 });
+  assert.equal(bankCustom.assumptions.fairPb, 1.8);
+  assert.equal(bankCustom.fairValue, 36);
 });
 
 test('estimateTwFairValue evaluates Cyclical Position Alert (PEAK_RISK, TROUGH_TURN, NEUTRAL)', () => {
@@ -144,20 +169,30 @@ test('Batch Taiwan Fair Value + 4-Step SOP runs cleanly on real 1,966-stock tw-u
     assert.equal(batchOut.data.results[2].archetype, 'CYCLICAL'); // 1101 台泥
     assert.equal(batchOut.data.results[3].applicable, false); // 0050 ETF
 
-    // UI renders Taiwan SOP Fair Value column, filter checkbox, and detail Fair Value card
+    // UI renders Taiwan SOP Fair Value column, filter checkbox, inspect modal, and detail Fair Value card
     const ui = new GoodStockUI();
     ui._universeTriggered = true;
     ui.screenerMode = 'sop_guide';
+    if (sop.items.length) ui.twSopInspectCode = sop.items[0].code;
     const cSop = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
     ui.render(cSop, state, { getState: () => state });
     assert.ok(cSop.innerHTML.includes('id="sop-only-undervalued"'));
     assert.ok(cSop.innerHTML.includes('台股公允價 (安全邊際)'));
+    if (sop.items.length) {
+      assert.ok(cSop.innerHTML.includes('id="tw-sop-modal-backdrop"'));
+      assert.ok(cSop.innerHTML.includes('id="btn-tw-fv-save"'));
+      assert.equal(ui.handleEscape(), true);
+      assert.equal(ui.twSopInspectCode, null);
+    }
 
     ui.mainTab = 'stock_info';
     ui.selectedCode = '1101';
     const cDetail = { innerHTML: '', querySelector: () => null, querySelectorAll: () => [] };
     ui.render(cDetail, state, { getState: () => state });
     assert.ok(cDetail.innerHTML.includes('id="tw-fair-value-card"'));
+    assert.ok(cDetail.innerHTML.includes('id="btn-tw-fv-save"'));
+    assert.ok(cDetail.innerHTML.includes('id="tw-fv-pe"'));
+    assert.ok(cDetail.innerHTML.includes('id="tw-fv-pb"'));
     assert.ok(cDetail.innerHTML.includes('台股產業分流公允價'));
     assert.ok(cDetail.innerHTML.includes('景氣'));
   } finally {
