@@ -239,7 +239,7 @@ test('Batch evaluation on real 503-stock us-universe-index.json runs fast with z
 
     // AI Valuation Prompt builders produce rich prompts for US and TW
     const usPrompt = buildUsAiValuationPrompt(realIndex.stocks[0]);
-    assert.ok(usPrompt.includes('AAPL') && usPrompt.includes('護城河'));
+    assert.ok(usPrompt.includes('AAPL') && usPrompt.includes('護城河等級 (WIDE / NARROW / NONE)') && usPrompt.includes('現有本業現金流價值'));
     const twPrompt = GoodStockCore.buildTwAiValuationPrompt({ code: '2330', name: '台積電', industry: '半導體業', price: 1000, pe: 20 });
     assert.ok(twPrompt.includes('2330') && twPrompt.includes('景氣') || twPrompt.includes('週期'));
 
