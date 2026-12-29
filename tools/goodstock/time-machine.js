@@ -61,6 +61,171 @@ export const HORIZON_OPTIONS = [
   { key: 'T5', label: 'T+5 交易日 (短線)', short: 'T+5', retField: 'retT5', priceField: 'priceT5', excessField: 'excessT5' }
 ];
 
+export const SOP_SIGNAL_META = {
+  bullish: {
+    key: 'bullish',
+    icon: '🟢',
+    label: '偏多訊號',
+    tone: 'emerald',
+    desc: '財報體質達偏多門檻（後續報酬 > 0% 計為做多命中）'
+  },
+  bearish: {
+    key: 'bearish',
+    icon: '🔴',
+    label: '偏空警戒',
+    tone: 'rose',
+    desc: '財報體質落入警戒門檻（後續報酬 <= 0% 計為避險命中）'
+  },
+  neutral: {
+    key: 'neutral',
+    icon: '⚪',
+    label: '中性觀察',
+    tone: 'muted',
+    desc: '介於多空門檻之間，僅作對照基準不計入多空勝率'
+  },
+  pending: {
+    key: 'pending',
+    icon: '—',
+    label: '資料不足',
+    tone: 'muted',
+    desc: '缺少該期財報分數，暫無法判定 SOP 訊號'
+  }
+};
+
+export const DEFAULT_SOP_PARAMS = {
+  TW: {
+    bullishMinScore: 3.0,
+    bullishMinDelta: -0.5,
+    bearishMaxScore: 1.8,
+    bearishMaxDelta: 0.5,
+    minSampleWarning: 4
+  },
+  US: {
+    bullishMinScore: 3.5,
+    bullishMinDelta: -0.5,
+    requireGreenForBullish: true,
+    bearishMaxScore: 2.2,
+    treatRedAsBearish: true,
+    minSampleWarning: 4
+  }
+};
+
+export const SOP_PARAM_BOUNDS = {
+  TW: {
+    bullishMinScore: { min: 2.0, max: 3.8, step: 0.1, desc: '台股偏多最低六大指標均分 (0~4)' },
+    bullishMinDelta: { min: -0.5, max: 1.0, step: 0.05, desc: '台股偏多最低分數季變化（0 表示不限轉強）' },
+    bearishMaxScore: { min: 0.5, max: 2.5, step: 0.1, desc: '台股偏空警戒最高均分 (0~4)' },
+    bearishMaxDelta: { min: -1.0, max: 0.5, step: 0.05, desc: '台股偏空最高分數季變化' },
+    minSampleWarning: { min: 2, max: 12, step: 1, desc: '個股低信心度警示樣本數門檻' }
+  },
+  US: {
+    bullishMinScore: { min: 2.5, max: 4.5, step: 0.1, desc: '美股偏多最低五維年報均分 (0~5)' },
+    bullishMinDelta: { min: -0.5, max: 1.0, step: 0.05, desc: '美股偏多最低年度分數變化（0 表示不限轉強）' },
+    requireGreenForBullish: { type: 'boolean', desc: '美股偏多是否要求健康燈號為 GREEN' },
+    bearishMaxScore: { min: 1.0, max: 3.0, step: 0.1, desc: '美股偏空警戒最高五維均分 (0~5)' },
+    treatRedAsBearish: { type: 'boolean', desc: '美股健康燈號為 RED 時是否直接歸類為偏空警戒' },
+    minSampleWarning: { min: 2, max: 10, step: 1, desc: '個股低信心度警示樣本數門檻' }
+  }
+};
+
+/**
+ * Return AI-friendly parameter schema (defaults + guardrails) for a given market.
+ */
+export function getSopCalibrationSchema(market = 'TW') {
+  const mkt = String(market || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  return {
+    market: mkt,
+    defaults: { ...DEFAULT_SOP_PARAMS[mkt] },
+    bounds: JSON.parse(JSON.stringify(SOP_PARAM_BOUNDS[mkt]))
+  };
+}
+
+/**
+ * Validate and clamp SOP parameters against market-specific guardrails.
+ */
+export function normalizeSopParams(market = 'TW', overrides = {}) {
+  const mkt = String(market || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  const defaults = DEFAULT_SOP_PARAMS[mkt];
+  const bounds = SOP_PARAM_BOUNDS[mkt];
+  const src = (overrides && typeof overrides === 'object') ? overrides : {};
+  const params = { ...defaults };
+  const clampedFields = [];
+
+  for (const [key, spec] of Object.entries(bounds)) {
+    if (src[key] === undefined || src[key] === null) continue;
+    if (spec.type === 'boolean') {
+      params[key] = Boolean(src[key]);
+      continue;
+    }
+    const raw = toFinite(src[key]);
+    if (raw === null) continue;
+    const clamped = round2(clamp(raw, spec.min, spec.max));
+    if (clamped !== round2(raw)) {
+      clampedFields.push({ field: key, requested: raw, applied: clamped, min: spec.min, max: spec.max });
+    }
+    params[key] = spec.step === 1 ? Math.round(clamped) : clamped;
+  }
+
+  // Enforce non-overlapping bullish/bearish threshold invariant
+  if (params.bearishMaxScore >= params.bullishMinScore - 0.2) {
+    const adjusted = round2(Math.max(bounds.bearishMaxScore.min, params.bullishMinScore - 0.2));
+    clampedFields.push({
+      field: 'bearishMaxScore',
+      requested: params.bearishMaxScore,
+      applied: adjusted,
+      reason: 'must_be_below_bullishMinScore'
+    });
+    params.bearishMaxScore = adjusted;
+  }
+
+  return { market: mkt, params, clampedFields };
+}
+
+/**
+ * Classify a single Time Machine event into bullish / bearish / neutral / pending
+ * based on market-specific SOP parameters.
+ */
+export function classifySopSignal(event, market = 'TW', sopParams = null) {
+  const mkt = String(market || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  const params = sopParams && typeof sopParams === 'object'
+    ? sopParams
+    : DEFAULT_SOP_PARAMS[mkt];
+
+  const currScore = toFinite(event?.currScore);
+  const scoreDelta = toFinite(event?.scoreDelta);
+  const healthColor = event?.healthColor ? String(event.healthColor).toUpperCase() : null;
+
+  if (currScore === null && !(mkt === 'US' && params.treatRedAsBearish && healthColor === 'RED')) {
+    return SOP_SIGNAL_META.pending;
+  }
+
+  if (mkt === 'US') {
+    if (params.treatRedAsBearish && healthColor === 'RED') {
+      return SOP_SIGNAL_META.bearish;
+    }
+    if (currScore !== null && currScore <= params.bearishMaxScore) {
+      return SOP_SIGNAL_META.bearish;
+    }
+    const greenOk = !params.requireGreenForBullish || !healthColor || healthColor === 'GREEN';
+    const deltaOk = scoreDelta === null ? (params.bullishMinDelta <= 0) : (scoreDelta >= params.bullishMinDelta);
+    if (currScore !== null && currScore >= params.bullishMinScore && greenOk && deltaOk) {
+      return SOP_SIGNAL_META.bullish;
+    }
+    return SOP_SIGNAL_META.neutral;
+  }
+
+  // TW
+  const bearDeltaOk = scoreDelta === null ? (params.bearishMaxDelta >= 0) : (scoreDelta <= params.bearishMaxDelta);
+  if (currScore !== null && currScore <= params.bearishMaxScore && bearDeltaOk) {
+    return SOP_SIGNAL_META.bearish;
+  }
+  const bullDeltaOk = scoreDelta === null ? (params.bullishMinDelta <= 0) : (scoreDelta >= params.bullishMinDelta);
+  if (currScore !== null && currScore >= params.bullishMinScore && bullDeltaOk) {
+    return SOP_SIGNAL_META.bullish;
+  }
+  return SOP_SIGNAL_META.neutral;
+}
+
 /**
  * Taiwan statutory latest financial statement disclosure dates.
  * Q1 -> YYYY-05-15, Q2 -> YYYY-08-14, Q3 -> YYYY-11-14, Q4 -> (YYYY+1)-03-31
@@ -610,5 +775,594 @@ export function buildTwRevenueTimeMachine(stock, cutoffYm = null, opts = {}) {
     combinedTotalM,
     impliedFullYearYoYPct,
     rows: [...rowsAsc].reverse()
+  };
+}
+
+function createBucketAcc() {
+  return {
+    count: 0,
+    hitCount: 0,
+    retSum: 0,
+    excessSum: 0,
+    excessCount: 0,
+    beatMarketCount: 0
+  };
+}
+
+function pushToBucket(acc, retPct, excessPct, isHit) {
+  acc.count += 1;
+  acc.retSum += retPct;
+  if (isHit === true) acc.hitCount += 1;
+  if (excessPct !== null) {
+    acc.excessSum += excessPct;
+    acc.excessCount += 1;
+    if (excessPct > 0) acc.beatMarketCount += 1;
+  }
+}
+
+function finalizeBucket(acc, rateFieldName = 'winRatePct') {
+  const count = acc.count;
+  const avgRetPct = count > 0 ? round2(acc.retSum / count) : null;
+  const avgExcessPct = acc.excessCount > 0 ? round2(acc.excessSum / acc.excessCount) : null;
+  const beatMarketRatePct = acc.excessCount > 0 ? round2((acc.beatMarketCount / acc.excessCount) * 100) : null;
+  const out = {
+    count,
+    avgRetPct,
+    avgExcessPct,
+    beatMarketRatePct
+  };
+  if (rateFieldName) {
+    out.hitCount = acc.hitCount;
+    out[rateFieldName] = count > 0 ? round2((acc.hitCount / count) * 100) : null;
+  }
+  return out;
+}
+
+/**
+ * Compute composite 0-100 calibration score for AI parameter evaluation.
+ * Balances directional accuracy (60%), return/excess edge (25%), and signal coverage (15%)
+ * so extreme thresholds with tiny sample coverage cannot game the score.
+ */
+function computeCalibrationScore(directional, bullish, signalCoveragePct) {
+  if (!directional || directional.count < 5 || directional.accuracyPct === null) return null;
+  const accPart = clamp(directional.accuracyPct, 0, 100);
+  const edgeVal = bullish.avgExcessPct !== null ? bullish.avgExcessPct : (bullish.avgRetPct ?? 0);
+  // Map edge [-10%, +15%] -> [0, 100]
+  const edgePart = clamp(((edgeVal + 10) / 25) * 100, 0, 100);
+  // Ideal signal coverage: 20%..80% gets full marks; below 10% heavily penalized
+  const cov = signalCoveragePct ?? 0;
+  const covPart = cov >= 20 ? 100 : clamp((cov / 20) * 100, 0, 100);
+  return round2(clamp(accPart * 0.6 + edgePart * 0.25 + covPart * 0.15, 0, 100));
+}
+
+/**
+ * Evaluate single-stock SOP signal accuracy from its Time Machine events.
+ *
+ * @param {object} stock - TW or US stock object
+ * @param {object} opts
+ *   - market: 'TW' | 'US'
+ *   - horizon: 'T60' | 'T20' | 'T5'
+ *   - twScoreSeries: optional precomputed TW quarterly scores
+ *   - sopParams: optional parameter overrides (clamped to market bounds)
+ *   - report: optional precomputed evaluateTimeMachine() output to avoid duplicate work
+ */
+export function evaluateSopAccuracy(stock, opts = {}) {
+  const market = String(opts.market || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  const { params, clampedFields } = normalizeSopParams(market, opts.sopParams);
+  const baseReport = opts.report || evaluateTimeMachine(stock, {
+    market,
+    horizon: opts.horizon || 'T60',
+    twScoreSeries: opts.twScoreSeries,
+    now: opts.now
+  });
+
+  const bullAcc = createBucketAcc();
+  const bearAcc = createBucketAcc();
+  const neutAcc = createBucketAcc();
+
+  const annotatedEvents = baseReport.events.map((ev) => {
+    const sopSignal = classifySopSignal(ev, market, params);
+    const ret = toFinite(ev.priceChangePct);
+    const exc = toFinite(ev.excessPct);
+    let sopHit = null;
+
+    if (ret !== null) {
+      if (sopSignal.key === 'bullish') {
+        sopHit = ret > 0;
+        pushToBucket(bullAcc, ret, exc, sopHit);
+      } else if (sopSignal.key === 'bearish') {
+        sopHit = ret <= 0;
+        pushToBucket(bearAcc, ret, exc, sopHit);
+      } else if (sopSignal.key === 'neutral') {
+        pushToBucket(neutAcc, ret, exc, null);
+      }
+    }
+
+    return {
+      ...ev,
+      sopSignal,
+      sopHit
+    };
+  });
+
+  const bullish = finalizeBucket(bullAcc, 'winRatePct');
+  const bearish = finalizeBucket(bearAcc, 'avoidRatePct');
+  const neutral = finalizeBucket(neutAcc, null);
+
+  const dirCount = bullish.count + bearish.count;
+  const dirHits = bullish.hitCount + bearish.hitCount;
+  const directional = {
+    count: dirCount,
+    hitCount: dirHits,
+    accuracyPct: dirCount > 0 ? round2((dirHits / dirCount) * 100) : null
+  };
+
+  const sampleCount = dirCount + neutral.count;
+  const lowConfidence = sampleCount < params.minSampleWarning;
+  const confidenceLabel = sampleCount === 0
+    ? '資料不足'
+    : lowConfidence
+      ? `樣本偏少（${sampleCount} 期，建議 >= ${params.minSampleWarning} 期）`
+      : `樣本充足（${sampleCount} 期）`;
+
+  return {
+    market,
+    horizon: baseReport.horizon,
+    params,
+    clampedFields,
+    sampleCount,
+    lowConfidence,
+    confidenceLabel,
+    bullish,
+    bearish,
+    neutral,
+    directional,
+    signalCoveragePct: sampleCount > 0 ? round2((dirCount / sampleCount) * 100) : null,
+    events: annotatedEvents,
+    disclaimer: '歷史回測僅反映該組 SOP 參數對過去股性的貼合度，不代表未來績效。'
+  };
+}
+
+/**
+ * Market-wide SOP accuracy benchmark (strictly separated by TW or US).
+ * Single-pass O(N) scan over stocks; safely skips stocks without eventBacktest.
+ *
+ * @param {Array<object>} stocks - Array of TW or US stocks
+ * @param {object} opts
+ *   - market: 'TW' | 'US'
+ *   - horizon: 'T60' | 'T20' | 'T5'
+ *   - sopParams: optional parameter overrides
+ *   - getScoreSeries: optional (stock) => [{ period, score }] for TW stocks
+ */
+export function evaluateMarketSopAccuracy(stocks, opts = {}) {
+  const market = String(opts.market || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  const horizonCfg = HORIZON_OPTIONS.find((h) => h.key === opts.horizon) || HORIZON_OPTIONS[0];
+  const { params, clampedFields } = normalizeSopParams(market, opts.sopParams);
+  const list = Array.isArray(stocks) ? stocks : [];
+  const getScoreSeries = typeof opts.getScoreSeries === 'function' ? opts.getScoreSeries : null;
+
+  const bullAcc = createBucketAcc();
+  const bearAcc = createBucketAcc();
+  const neutAcc = createBucketAcc();
+
+  let stocksScanned = 0;
+  let stocksWithEvents = 0;
+  let totalEvents = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const stock = list[i];
+    if (!stock) continue;
+    stocksScanned += 1;
+    const rawBt = Array.isArray(stock.eventBacktest) ? stock.eventBacktest : [];
+    if (rawBt.length === 0) continue;
+
+    const twScoreSeries = (market === 'TW' && getScoreSeries) ? getScoreSeries(stock) : undefined;
+    const rep = evaluateTimeMachine(stock, {
+      market,
+      horizon: horizonCfg.key,
+      twScoreSeries,
+      now: opts.now
+    });
+
+    let stockValid = 0;
+    for (let j = 0; j < rep.events.length; j++) {
+      const ev = rep.events[j];
+      const ret = toFinite(ev.priceChangePct);
+      if (ret === null) continue;
+      const sig = classifySopSignal(ev, market, params);
+      if (sig.key === 'pending') continue;
+      const exc = toFinite(ev.excessPct);
+      stockValid += 1;
+      totalEvents += 1;
+
+      if (sig.key === 'bullish') {
+        pushToBucket(bullAcc, ret, exc, ret > 0);
+      } else if (sig.key === 'bearish') {
+        pushToBucket(bearAcc, ret, exc, ret <= 0);
+      } else {
+        pushToBucket(neutAcc, ret, exc, null);
+      }
+    }
+
+    if (stockValid > 0) stocksWithEvents += 1;
+  }
+
+  const bullish = finalizeBucket(bullAcc, 'winRatePct');
+  const bearish = finalizeBucket(bearAcc, 'avoidRatePct');
+  const neutral = finalizeBucket(neutAcc, null);
+
+  const dirCount = bullish.count + bearish.count;
+  const dirHits = bullish.hitCount + bearish.hitCount;
+  const directional = {
+    count: dirCount,
+    hitCount: dirHits,
+    accuracyPct: dirCount > 0 ? round2((dirHits / dirCount) * 100) : null
+  };
+  const signalCoveragePct = totalEvents > 0 ? round2((dirCount / totalEvents) * 100) : null;
+  const calibrationScore = computeCalibrationScore(directional, bullish, signalCoveragePct);
+
+  return {
+    market,
+    horizon: horizonCfg,
+    params,
+    clampedFields,
+    stocksScanned,
+    stocksWithEvents,
+    totalEvents,
+    bullish,
+    bearish,
+    neutral,
+    directional,
+    signalCoveragePct,
+    calibrationScore,
+    disclaimer: '全市場歷史回測僅供檢視 SOP 規則與參數穩健度，不構成投資建議。'
+  };
+}
+
+/**
+ * Compare baseline vs. candidate (e.g., AI-calibrated) SOP parameters on the same market dataset.
+ */
+export function compareSopParams(stocks, baselineParams = {}, candidateParams = {}, opts = {}) {
+  const baseline = evaluateMarketSopAccuracy(stocks, { ...opts, sopParams: baselineParams });
+  const candidate = evaluateMarketSopAccuracy(stocks, { ...opts, sopParams: candidateParams });
+
+  const diff = (a, b) => (a !== null && b !== null) ? round2(b - a) : null;
+
+  const delta = {
+    directionalAccuracyDelta: diff(baseline.directional.accuracyPct, candidate.directional.accuracyPct),
+    bullishWinRateDelta: diff(baseline.bullish.winRatePct, candidate.bullish.winRatePct),
+    bullishAvgRetDelta: diff(baseline.bullish.avgRetPct, candidate.bullish.avgRetPct),
+    bullishAvgExcessDelta: diff(baseline.bullish.avgExcessPct, candidate.bullish.avgExcessPct),
+    bearishAvoidRateDelta: diff(baseline.bearish.avoidRatePct, candidate.bearish.avoidRatePct),
+    signalCoverageDelta: diff(baseline.signalCoveragePct, candidate.signalCoveragePct),
+    calibrationScoreDelta: diff(baseline.calibrationScore, candidate.calibrationScore)
+  };
+
+  let verdict = 'mixed';
+  if (candidate.directional.count < 5 || baseline.directional.count < 5) {
+    verdict = 'insufficient_sample';
+  } else if (delta.calibrationScoreDelta !== null && delta.calibrationScoreDelta >= 1.5) {
+    verdict = 'improved';
+  } else if (delta.calibrationScoreDelta !== null && delta.calibrationScoreDelta <= -1.5) {
+    verdict = 'degraded';
+  }
+
+  return {
+    market: baseline.market,
+    horizon: baseline.horizon,
+    baseline,
+    candidate,
+    delta,
+    verdict
+  };
+}
+
+/**
+ * Build an AI market-regime & SOP parameter calibration prompt for TW or US.
+ * Injects current macro context, Time Machine market benchmarks, active params, and strict guardrails.
+ */
+export function buildSopCalibrationPrompt(opts = {}) {
+  const market = String(opts.market || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  const schema = getSopCalibrationSchema(market);
+  const active = normalizeSopParams(market, opts.activeParams || {}).params;
+  const mktName = market === 'US' ? '美股 (US：五維年報體質 0~5 分 + 健康燈號)' : '台股 (TW：六大財務指標季報 0~4 分)';
+  const dateStr = (opts.now ? new Date(opts.now) : new Date()).toISOString().slice(0, 10);
+
+  const fmtBench = (b, label) => {
+    if (!b || !b.totalEvents) return `- ${label}：尚無足夠全市場歷史回測事件`;
+    const exc = b.bullish?.avgExcessPct !== null && b.bullish?.avgExcessPct !== undefined
+      ? `、平均超額 ${b.bullish.avgExcessPct > 0 ? '+' : ''}${b.bullish.avgExcessPct}%`
+      : '';
+    return [
+      `- ${label}（${b.stocksWithEvents} 檔 / ${b.totalEvents} 筆事件，覆蓋率 ${b.signalCoveragePct ?? '—'}%，校準分 ${b.calibrationScore ?? '—'}）：`,
+      `  • 多空總命中率：${b.directional?.accuracyPct ?? '—'}% (${b.directional?.hitCount ?? 0}/${b.directional?.count ?? 0})`,
+      `  • 偏多訊號：${b.bullish?.count ?? 0} 筆，勝率 ${b.bullish?.winRatePct ?? '—'}%，均報酬 ${b.bullish?.avgRetPct ?? '—'}%${exc}`,
+      `  • 偏空警戒：${b.bearish?.count ?? 0} 筆，避險率 ${b.bearish?.avoidRatePct ?? '—'}%，均報酬 ${b.bearish?.avgRetPct ?? '—'}%`,
+      `  • 中性對照：${b.neutral?.count ?? 0} 筆，均報酬 ${b.neutral?.avgRetPct ?? '—'}%`
+    ].join('\n');
+  };
+
+  const boundsLines = Object.entries(schema.bounds).map(([k, spec]) => {
+    if (spec.type === 'boolean') {
+      return `- ${k}: boolean (現行=${active[k]}) — ${spec.desc}`;
+    }
+    return `- ${k}: [${spec.min} ~ ${spec.max}], step ${spec.step} (現行=${active[k]}) — ${spec.desc}`;
+  }).join('\n');
+
+  const macroText = opts.macroContext && String(opts.macroContext).trim()
+    ? String(opts.macroContext).trim()
+    : '（請結合你對當前宏觀利率、景氣循環與市場波動環境的判斷補充）';
+
+  return [
+    `你是一位嚴謹的量化基本面投資研究員。請針對「好股價 ${mktName}」的 SOP 訊號判定參數進行季度校準評估（評估基準日：${dateStr}）。`,
+    '',
+    '【一、當前市場大環境摘要】',
+    macroText,
+    '',
+    '【二、現行參數在時光機全市場歷史回測基準（無未來函數）】',
+    fmtBench(opts.benchmarkT60, 'T+60 交易日 (約1季)'),
+    fmtBench(opts.benchmarkT20, 'T+20 交易日 (約1月)'),
+    '',
+    '【三、可調整參數與強制護欄（不可超出上下限）】',
+    boundsLines,
+    '',
+    '【四、校準原則（嚴防過度擬合）】',
+    '1. 根據當前大環境（多頭/震盪/高利率/空頭警戒）與上方回測弱點做「適度、具經濟邏輯」的調整，切忌為了衝高單一勝率而把門檻設得過於極端導致訊號覆蓋率過低（建議維持覆蓋率 >= 20%）。',
+    '2. 必須滿足 bearishMaxScore <= bullishMinScore - 0.2，確保多空區間不重疊。',
+    '3. 請嚴格輸出下方 JSON 格式（可放在 ```json 程式碼區塊內），方便系統自動匯入時光機執行 A/B 驗證：',
+    '',
+    '```json',
+    JSON.stringify({
+      market,
+      regime: '請簡述當前市場體制（例如：高利率震盪／AI資本支出擴張期）',
+      rationale: '請用 1~2 句說明這組參數調整如何因應當前市場變化與改善回測弱點',
+      params: active
+    }, null, 2),
+    '```'
+  ].join('\n');
+}
+
+/**
+ * Extract the first balanced JSON object from arbitrary text (handles markdown code fences or prose).
+ */
+function extractJsonObject(rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return null;
+
+  // 1) Prefer fenced ```json ... ``` block
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(text);
+  if (fenceMatch && fenceMatch[1]) {
+    try {
+      const parsed = JSON.parse(fenceMatch[1].trim());
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch (_) {
+      // fall through to brace scanning
+    }
+  }
+
+  // 2) Direct JSON parse
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+  } catch (_) {
+    // fall through
+  }
+
+  // 3) Balanced-brace scan for first valid JSON object
+  const start = text.indexOf('{');
+  if (start === -1) return null;
+  let depth = 0;
+  let inStr = false;
+  let esc = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(text.slice(start, i + 1));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+        } catch (_) {
+          return null;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Parse AI calibration response text and clamp suggested parameters to market guardrails.
+ */
+export function parseAiSopCalibrationResponse(rawText, expectedMarket = 'TW') {
+  const mkt = String(expectedMarket || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  const obj = extractJsonObject(rawText);
+  if (!obj) {
+    return { ok: false, error: '無法從貼上內容解析出有效的 JSON 物件，請確認包含完整的大括號 `{ ... }`。' };
+  }
+
+  if (obj.market && String(obj.market).toUpperCase() !== mkt) {
+    return {
+      ok: false,
+      error: `市場不符：AI 回覆標記為 ${String(obj.market).toUpperCase()}，但目前正在校準 ${mkt} SOP。`
+    };
+  }
+
+  const rawParams = (obj.params && typeof obj.params === 'object' && !Array.isArray(obj.params))
+    ? obj.params
+    : obj;
+
+  const knownKeys = Object.keys(SOP_PARAM_BOUNDS[mkt]);
+  const matchedKeys = knownKeys.filter((k) => rawParams[k] !== undefined && rawParams[k] !== null);
+  if (matchedKeys.length === 0) {
+    return {
+      ok: false,
+      error: `JSON 中未找到任何有效的 ${mkt} SOP 參數欄位（預期如：${knownKeys.slice(0, 3).join(', ')}）。`
+    };
+  }
+
+  const normalized = normalizeSopParams(mkt, rawParams);
+  return {
+    ok: true,
+    market: mkt,
+    regime: typeof obj.regime === 'string' ? obj.regime.trim() : '',
+    rationale: typeof obj.rationale === 'string' ? obj.rationale.trim() : '',
+    params: normalized.params,
+    clampedFields: normalized.clampedFields,
+    matchedKeys
+  };
+}
+
+/**
+ * Extract the latest available financial snapshot of a stock for SOP signal preview.
+ */
+function extractLatestSignalSnapshot(stock, market, getScoreSeries) {
+  if (!stock) return null;
+  if (market === 'US') {
+    const fh = stock.finHealth || {};
+    const hist = Array.isArray(fh.yearlyHistory) ? fh.yearlyHistory : [];
+    const latestHist = hist.length
+      ? [...hist].filter((r) => r && r.fy != null).sort((a, b) => Number(b.fy) - Number(a.fy))
+      : [];
+    const currScore = toFinite(fh.avgScore) ?? (latestHist[0] ? toFinite(latestHist[0].avgScore) : null);
+    const prevScore = toFinite(fh.prevAvgScore) ?? (latestHist[1] ? toFinite(latestHist[1].avgScore) : null);
+    const scoreDelta = (currScore !== null && prevScore !== null) ? round2(currScore - prevScore) : null;
+    const healthColor = fh.healthColor || latestHist[0]?.healthColor || null;
+    const period = latestHist[0] ? `FY${latestHist[0].fy}` : 'Latest';
+    if (currScore === null && !healthColor) return null;
+    return { period, currScore, prevScore, scoreDelta, healthColor };
+  }
+
+  // TW
+  let series = typeof getScoreSeries === 'function' ? getScoreSeries(stock) : null;
+  if (Array.isArray(series) && series.length > 0) {
+    const valid = series.filter((x) => x && toFinite(x.score) !== null);
+    if (valid.length > 0) {
+      const cur = valid[valid.length - 1];
+      const prev = valid.length >= 2 ? valid[valid.length - 2] : null;
+      const currScore = toFinite(cur.score);
+      const prevScore = prev ? toFinite(prev.score) : null;
+      return {
+        period: String(cur.period || ''),
+        currScore,
+        prevScore,
+        scoreDelta: (currScore !== null && prevScore !== null) ? round2(currScore - prevScore) : null,
+        healthColor: null
+      };
+    }
+  }
+  const bt = Array.isArray(stock.eventBacktest) ? stock.eventBacktest : [];
+  const btValid = bt.filter((r) => r && toFinite(r.currScore) !== null);
+  if (btValid.length > 0) {
+    const cur = btValid[btValid.length - 1];
+    const currScore = toFinite(cur.currScore);
+    const prevScore = toFinite(cur.prevScore);
+    return {
+      period: String(cur.period || ''),
+      currScore,
+      prevScore,
+      scoreDelta: toFinite(cur.scoreDelta) ?? ((currScore !== null && prevScore !== null) ? round2(currScore - prevScore) : null),
+      healthColor: null
+    };
+  }
+  return null;
+}
+
+/**
+ * Preview which stocks qualify under candidate (AI-calibrated) SOP params vs. baseline params.
+ * Single-pass O(N) scan; non-destructive, strictly separated by market (TW / US).
+ */
+export function previewSopFilteredStocks(stocks, candidateParams = {}, opts = {}) {
+  const market = String(opts.market || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  const baseNorm = normalizeSopParams(market, opts.baselineParams || {});
+  const candNorm = normalizeSopParams(market, candidateParams || {});
+  const list = Array.isArray(stocks) ? stocks : [];
+  const getScoreSeries = typeof opts.getScoreSeries === 'function' ? opts.getScoreSeries : null;
+  const limit = Number.isFinite(Number(opts.limit)) && Number(opts.limit) > 0 ? Number(opts.limit) : 30;
+
+  const bullishAll = [];
+  const removedFromBullishAll = [];
+  const bearishAll = [];
+
+  let scanned = 0;
+  let evaluated = 0;
+  let neutralCount = 0;
+  let addedBullishCount = 0;
+  let addedBearishCount = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const s = list[i];
+    if (!s || !s.code) continue;
+    scanned += 1;
+    const snap = extractLatestSignalSnapshot(s, market, getScoreSeries);
+    if (!snap) continue;
+    evaluated += 1;
+
+    const baseSig = classifySopSignal(snap, market, baseNorm.params);
+    const candSig = classifySopSignal(snap, market, candNorm.params);
+
+    const row = {
+      code: String(s.code),
+      name: String(s.name || s.code),
+      sector: String(s.sector || s.industry || ''),
+      price: toFinite(s.price),
+      period: snap.period,
+      currScore: snap.currScore,
+      scoreDelta: snap.scoreDelta,
+      healthColor: snap.healthColor,
+      baselineSignal: baseSig.key,
+      candidateSignal: candSig.key
+    };
+
+    if (candSig.key === 'bullish') {
+      const diffTag = baseSig.key === 'bullish' ? 'kept' : 'added';
+      if (diffTag === 'added') addedBullishCount += 1;
+      bullishAll.push({ ...row, diffTag });
+    } else if (candSig.key === 'bearish') {
+      const diffTag = baseSig.key === 'bearish' ? 'kept' : 'added';
+      if (diffTag === 'added') addedBearishCount += 1;
+      bearishAll.push({ ...row, diffTag });
+    } else {
+      neutralCount += 1;
+    }
+
+    if (baseSig.key === 'bullish' && candSig.key !== 'bullish') {
+      removedFromBullishAll.push({ ...row, diffTag: 'removed' });
+    }
+  }
+
+  const sortDesc = (a, b) => ((b.currScore ?? -99) - (a.currScore ?? -99)) || ((b.scoreDelta ?? -99) - (a.scoreDelta ?? -99));
+  const sortAsc = (a, b) => ((a.currScore ?? 99) - (b.currScore ?? 99)) || ((a.scoreDelta ?? 99) - (b.scoreDelta ?? 99));
+
+  bullishAll.sort(sortDesc);
+  removedFromBullishAll.sort(sortDesc);
+  bearishAll.sort(sortAsc);
+
+  return {
+    market,
+    baselineParams: baseNorm.params,
+    candidateParams: candNorm.params,
+    clampedFields: candNorm.clampedFields,
+    counts: {
+      scanned,
+      evaluated,
+      bullishCount: bullishAll.length,
+      bearishCount: bearishAll.length,
+      neutralCount,
+      addedBullishCount,
+      removedBullishCount: removedFromBullishAll.length,
+      addedBearishCount
+    },
+    bullishList: bullishAll.slice(0, limit),
+    removedFromBullish: removedFromBullishAll.slice(0, limit),
+    bearishList: bearishAll.slice(0, limit)
   };
 }

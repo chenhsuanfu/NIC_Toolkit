@@ -53,6 +53,11 @@ export class GoodStockUI {
     this.tmHorizon = 'T60'; // 'T60' | 'T20' | 'T5'
     this.tmBlindMode = false;
     this.tmRevealedKeys = new Set();
+    this.sopCalPanelOpen = { TW: false, US: false };
+    this.sopCalDraftText = { TW: '', US: '' };
+    this.sopCalTrial = { TW: null, US: null };
+    this.sopCalError = { TW: '', US: '' };
+    this.sopCalListTab = { TW: 'bullish', US: 'bullish' };
     this.usDetailTab = 'health'; // 'health' | 'timemachine'
     this.twRevCutoffByCode = {};
     this.twRevForecastYoYByCode = {};
@@ -4043,6 +4048,102 @@ export class GoodStockUI {
       });
     });
 
+    // 🤖 AI SOP Parameter Calibration controls (TW / US separated)
+    container.querySelectorAll('[data-sop-cal-toggle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mkt = btn.getAttribute('data-sop-cal-toggle') === 'US' ? 'US' : 'TW';
+        this.sopCalPanelOpen[mkt] = !this.sopCalPanelOpen[mkt];
+        rerender();
+      });
+    });
+
+    container.querySelectorAll('[data-sop-cal-copy]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const mkt = btn.getAttribute('data-sop-cal-copy') === 'US' ? 'US' : 'TW';
+        const prompt = mkt === 'US'
+          ? UsGoodStockCore.buildSopCalibrationPrompt()
+          : GoodStockCore.buildSopCalibrationPrompt();
+        try {
+          if (navigator?.clipboard?.writeText) {
+            await navigator.clipboard.writeText(prompt);
+            if (showToast) showToast(`✅ 已複製 ${mkt === 'US' ? '美股' : '台股'} AI 參數校準 Prompt，請貼到 AI 對話取得 JSON 後貼回試算！`);
+          } else if (showToast) {
+            showToast('⚠️ 瀏覽器不支援自動複製，請改用 HTTPS 環境');
+          }
+        } catch (err) {
+          if (showToast) showToast(`⚠️ 複製失敗：${err.message || err}`, 'error');
+        }
+      });
+    });
+
+    container.querySelectorAll('[data-sop-cal-input]').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        const mkt = ta.getAttribute('data-sop-cal-input') === 'US' ? 'US' : 'TW';
+        this.sopCalDraftText[mkt] = ta.value;
+      });
+    });
+
+    container.querySelectorAll('[data-sop-cal-run]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mkt = btn.getAttribute('data-sop-cal-run') === 'US' ? 'US' : 'TW';
+        const ta = container.querySelector(`[data-sop-cal-input="${mkt}"]`);
+        const raw = ta ? ta.value : (this.sopCalDraftText[mkt] || '');
+        this.sopCalDraftText[mkt] = raw;
+        const core = mkt === 'US' ? UsGoodStockCore : GoodStockCore;
+        const parsed = core.parseAiSopCalibration(raw);
+        if (!parsed.ok) {
+          this.sopCalError[mkt] = parsed.error || 'JSON 解析失敗';
+          this.sopCalTrial[mkt] = null;
+          rerender();
+          return;
+        }
+        this.sopCalError[mkt] = '';
+        const compare = core.compareSopParams(parsed.params, { horizon: this.tmHorizon });
+        const preview = core.previewSopFilteredStocks(parsed.params, { limit: 30 });
+        this.sopCalTrial[mkt] = { parsed, compare, preview };
+        this.sopCalPanelOpen[mkt] = true;
+        if (showToast) showToast(`🧪 ${mkt === 'US' ? '美股' : '台股'} AI 參數試算完成（判定：${compare.verdict.toUpperCase()}）`);
+        rerender();
+      });
+    });
+
+    container.querySelectorAll('[data-sop-cal-apply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mkt = btn.getAttribute('data-sop-cal-apply') === 'US' ? 'US' : 'TW';
+        const trial = this.sopCalTrial[mkt];
+        if (!trial?.parsed?.ok) return;
+        const core = mkt === 'US' ? UsGoodStockCore : GoodStockCore;
+        core.saveActiveSopCalibration({
+          params: trial.parsed.params,
+          regime: trial.parsed.regime,
+          rationale: trial.parsed.rationale
+        });
+        if (showToast) showToast(`✅ 已套用 ${mkt === 'US' ? '美股' : '台股'} AI 校準參數（隨時可一鍵恢復預設）`);
+        rerender();
+      });
+    });
+
+    container.querySelectorAll('[data-sop-cal-reset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mkt = btn.getAttribute('data-sop-cal-reset') === 'US' ? 'US' : 'TW';
+        const core = mkt === 'US' ? UsGoodStockCore : GoodStockCore;
+        core.resetActiveSopCalibration();
+        this.sopCalTrial[mkt] = null;
+        this.sopCalError[mkt] = '';
+        if (showToast) showToast(`↺ 已恢復 ${mkt === 'US' ? '美股' : '台股'} SOP 預設參數`);
+        rerender();
+      });
+    });
+
+    container.querySelectorAll('[data-sop-cal-list-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const [mktRaw, tab] = String(btn.getAttribute('data-sop-cal-list-tab') || '').split(':');
+        const mkt = mktRaw === 'US' ? 'US' : 'TW';
+        this.sopCalListTab[mkt] = tab || 'bullish';
+        rerender();
+      });
+    });
+
     // TW Monthly Revenue Time Machine controls
     const revCutoffSel = container.querySelector('#tm-tw-rev-cutoff');
     if (revCutoffSel) {
@@ -4409,6 +4510,13 @@ export class GoodStockUI {
     const report = isUs
       ? UsGoodStockCore.getTimeMachineReport(stock, { horizon: this.tmHorizon })
       : GoodStockCore.getTimeMachineReport(stock, { horizon: this.tmHorizon });
+    const sopAcc = isUs
+      ? UsGoodStockCore.getSopAccuracy(stock, { horizon: this.tmHorizon, report })
+      : GoodStockCore.getSopAccuracy(stock, { horizon: this.tmHorizon, report });
+    const marketAcc = isUs
+      ? UsGoodStockCore.getMarketSopAccuracy({ horizon: this.tmHorizon })
+      : GoodStockCore.getMarketSopAccuracy({ horizon: this.tmHorizon });
+    const sopEventByPeriod = new Map((sopAcc?.events || []).map((e) => [e.period, e]));
 
     const scoreScale = isUs ? '5.0' : '4.0';
     const pricePrefix = isUs ? '$' : '';
@@ -4501,6 +4609,9 @@ export class GoodStockUI {
           ` : ''}
         </div>
 
+        ${this._renderSopAccuracySummary(sopAcc, marketAcc, isUs)}
+        ${this._renderAiSopCalibrationBlock(market)}
+
         ${!report.hasPriceBacktest ? `
           <div style="padding:10px 12px; border-radius:8px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); font-size:12px; margin-bottom:12px;">
             ℹ️ 本檔目前尚未寫入 3 年歷史事件股價快照（<code>eventBacktest</code>），下方先顯示歷期財報分數軌跡；待執行最新資料更新腳本後即會自動帶入 T+5 / T+20 / T+60 股價對照與一致性評分。
@@ -4515,6 +4626,7 @@ export class GoodStockUI {
                 <th>財報期別</th>
                 <th>可視公布日</th>
                 <th>財報分數變化 (滿分 ${scoreScale})</th>
+                <th>SOP 訊號</th>
                 <th>公布後 ${report.horizon.short} 股價變化</th>
                 ${isUs ? '<th style="text-align:right;">相對 SPY</th>' : ''}
                 <th>一致性判定</th>
@@ -4526,6 +4638,7 @@ export class GoodStockUI {
                   <td class="font-mono" style="font-weight:700; color:var(--accent-blue);">🔮 ${nextInfo.periodLabel}</td>
                   <td class="font-mono" style="font-weight:700;">${nextInfo.dateStr || '尚未公告'}</td>
                   <td><span class="pill ${nextInfo.isImminent ? 'pill-rose' : ''}" style="font-size:11px;">待公布 · ${nextInfo.statusText}</span></td>
+                  <td><span class="pill" style="font-size:11px;">待判定</span></td>
                   <td class="text-muted" style="font-size:12px;">${nextAdvice}</td>
                   ${isUs ? '<td class="font-mono text-muted" style="text-align:right;">—</td>' : ''}
                   <td><span class="pill" style="font-size:11px;">⏳ 即將揭曉</span></td>
@@ -4534,6 +4647,15 @@ export class GoodStockUI {
               ${report.events.length ? report.events.map((ev) => {
                 const rowKey = `${market}:${stock.code}:${ev.period}`;
                 const isHidden = this.tmBlindMode && !this.tmRevealedKeys.has(rowKey);
+                const sopEv = sopEventByPeriod.get(ev.period) || null;
+                const sig = sopEv?.sopSignal || { key: 'pending', icon: '—', label: '資料不足', tone: 'muted', desc: '' };
+                const sigTone = sig.tone === 'emerald' ? 'pill-emerald' : sig.tone === 'rose' ? 'pill-rose' : '';
+                const hitBadge = (!isHidden && sopEv && sopEv.sopHit !== null)
+                  ? (sopEv.sopHit
+                    ? ' <span class="text-emerald" style="font-size:11px; font-weight:700;">✓命中</span>'
+                    : ' <span class="text-rose" style="font-size:11px; font-weight:700;">✗未中</span>')
+                  : '';
+                const sopCell = `<span class="pill ${sigTone}" title="${sig.desc}" style="font-size:11px;">${sig.icon} ${sig.label}</span>${hitBadge}`;
                 const scoreText = (isFiniteNum(ev.prevScore) && isFiniteNum(ev.currScore))
                   ? `<span class="font-mono">${fmtFixed(ev.prevScore, 2)} → <strong>${fmtFixed(ev.currScore, 2)}</strong></span> ${this._renderDeltaBadge(ev.scoreDelta)}`
                   : isFiniteNum(ev.currScore)
@@ -4564,13 +4686,14 @@ export class GoodStockUI {
                     <td class="font-mono" style="font-weight:700;">${ev.period}</td>
                     <td class="font-mono text-muted">${ev.announceDate || '—'}</td>
                     <td>${scoreText}</td>
+                    <td>${sopCell}</td>
                     <td>${priceText}</td>
                     ${isUs ? `<td class="font-mono ${isHidden ? 'text-muted' : pctToneClass(ev.excessPct)}" style="text-align:right;">${isHidden ? '—' : fmtSignedPct(ev.excessPct, 1)}</td>` : ''}
                     <td>${quadBadge}</td>
                   </tr>
                 `;
               }).join('') : `
-                <tr><td colspan="${isUs ? 6 : 5}" class="text-muted" style="text-align:center; padding:16px;">目前無足夠歷史財報期別可供驗證。</td></tr>
+                <tr><td colspan="${isUs ? 7 : 6}" class="text-muted" style="text-align:center; padding:16px;">目前無足夠歷史財報期別可供驗證。</td></tr>
               `}
             </tbody>
           </table>
@@ -4578,6 +4701,243 @@ export class GoodStockUI {
 
         ${!isUs ? this._renderTwRevenueTimeMachineBlock(stock) : ''}
       ${wrapEnd}
+    `;
+  }
+
+  /**
+   * 🎯 Render SOP Accuracy Panel (Market Benchmark vs. Single-Stock Fit, TW/US separated)
+   */
+  _renderSopAccuracySummary(sopAcc, marketAcc, isUs = false) {
+    if (!sopAcc && !marketAcc) return '';
+    const mktLabel = isUs ? '美股 SOP' : '台股 SOP';
+    const fmtRate = (v) => (isFiniteNum(v) ? `${fmtFixed(v, 1)}%` : '—');
+    const fmtRet = (v) => (isFiniteNum(v) ? `<span class="font-mono ${pctToneClass(v)}">${fmtSignedPct(v, 1)}</span>` : '<span class="text-muted">—</span>');
+
+    const renderBucketLine = (label, bucket, rateKey, rateLabel) => {
+      if (!bucket || bucket.count === 0) {
+        return `<div style="display:flex; justify-content:space-between; font-size:12px; padding:3px 0;"><span class="text-muted">${label}</span><span class="text-muted">無觸發樣本</span></div>`;
+      }
+      const ratePart = rateKey ? `${rateLabel} <strong class="font-mono">${fmtRate(bucket[rateKey])}</strong> · ` : '';
+      const excessPart = isFiniteNum(bucket.avgExcessPct) ? ` · 超額 ${fmtRet(bucket.avgExcessPct)}` : '';
+      return `
+        <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:12px; padding:3px 0; border-bottom:1px dashed var(--border-color);">
+          <span>${label} <span class="text-muted">(${bucket.count}筆)</span></span>
+          <span>${ratePart}均報酬 ${fmtRet(bucket.avgRetPct)}${excessPart}</span>
+        </div>
+      `;
+    };
+
+    const mHasData = marketAcc && marketAcc.totalEvents > 0;
+    const sHasData = sopAcc && sopAcc.sampleCount > 0;
+
+    return `
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:10px; margin-bottom:12px;">
+        <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+            <span style="font-size:12px; font-weight:700;">🎯 ${mktLabel} 全市場基準 (${marketAcc?.horizon?.short || 'T+60'})</span>
+            ${mHasData ? `<span class="pill pill-emerald" style="font-size:11px;">${marketAcc.stocksWithEvents} 檔 · ${marketAcc.totalEvents} 筆事件</span>` : '<span class="pill" style="font-size:11px;">無全市場事件</span>'}
+          </div>
+          ${mHasData ? `
+            <div style="display:flex; align-items:baseline; gap:10px; margin-bottom:6px; flex-wrap:wrap;">
+              <span class="font-mono" style="font-size:20px; font-weight:800; color:var(--accent-blue);">
+                ${fmtRate(marketAcc.directional?.accuracyPct)}
+              </span>
+              <span class="text-muted" style="font-size:11.5px;">多空方向總命中率 (${marketAcc.directional.hitCount}/${marketAcc.directional.count})</span>
+              ${isFiniteNum(marketAcc.calibrationScore) ? `<span class="pill" style="font-size:11px;">校準分 ${marketAcc.calibrationScore}</span>` : ''}
+            </div>
+            ${renderBucketLine('🟢 偏多訊號', marketAcc.bullish, 'winRatePct', '勝率')}
+            ${renderBucketLine('🔴 偏空警戒', marketAcc.bearish, 'avoidRatePct', '避險')}
+            ${renderBucketLine('⚪ 中性對照', marketAcc.neutral, null, '')}
+          ` : '<div class="text-muted" style="font-size:12px;">尚未載入含歷史回測事件的市場索引資料。</div>'}
+        </div>
+
+        <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+            <span style="font-size:12px; font-weight:700;">📌 本檔個股 SOP 貼合度</span>
+            <span class="pill ${sopAcc?.lowConfidence ? 'pill-amber' : 'pill-emerald'}" style="font-size:11px;">
+              ${sopAcc?.confidenceLabel || '資料不足'}
+            </span>
+          </div>
+          ${this.tmBlindMode ? `
+            <div class="text-muted" style="font-size:12px;">🙈 盲測練習模式已開啟，為避免提前洩漏未來股價報酬，暫時隱藏本檔個股歷史勝率與均報酬；關閉盲測後即可查看。</div>
+          ` : sHasData ? `
+            <div style="display:flex; align-items:baseline; gap:10px; margin-bottom:6px; flex-wrap:wrap;">
+              <span class="font-mono" style="font-size:20px; font-weight:800; color:var(--accent-blue);">
+                ${fmtRate(sopAcc.directional?.accuracyPct)}
+              </span>
+              <span class="text-muted" style="font-size:11.5px;">多空方向命中 (${sopAcc.directional.hitCount}/${sopAcc.directional.count})</span>
+            </div>
+            ${renderBucketLine('🟢 偏多訊號', sopAcc.bullish, 'winRatePct', '勝率')}
+            ${renderBucketLine('🔴 偏空警戒', sopAcc.bearish, 'avoidRatePct', '避險')}
+            ${renderBucketLine('⚪ 中性對照', sopAcc.neutral, null, '')}
+          ` : '<div class="text-muted" style="font-size:12px;">本檔尚無足夠的財報與後續股價配對樣本。</div>'}
+          <div class="text-muted" style="font-size:11px; margin-top:6px;">
+            ℹ️ ${sopAcc?.disclaimer || '歷史回測僅反映過去股性貼合度，不代表未來績效。'}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /**
+   * 🤖 Render AI SOP Parameter Calibration & Filtered Stock List Preview (TW / US separated)
+   */
+  _renderAiSopCalibrationBlock(market = 'TW') {
+    const mkt = market === 'US' ? 'US' : 'TW';
+    const isUs = mkt === 'US';
+    const mktLabel = isUs ? '美股 SOP' : '台股 SOP';
+    const core = isUs ? UsGoodStockCore : GoodStockCore;
+    const activeCal = core.getActiveSopCalibration();
+    const isOpen = Boolean(this.sopCalPanelOpen?.[mkt]);
+    const trial = this.sopCalTrial?.[mkt] || null;
+    const errMsg = this.sopCalError?.[mkt] || '';
+    const draft = this.sopCalDraftText?.[mkt] || '';
+    const listTab = this.sopCalListTab?.[mkt] || 'bullish';
+
+    const previewTargetParams = trial?.parsed?.params || activeCal?.params || null;
+    const preview = trial?.preview || (isOpen && previewTargetParams ? core.previewSopFilteredStocks(previewTargetParams, { limit: 30 }) : null);
+    const compare = trial?.compare || (isOpen && activeCal ? core.compareSopParams(activeCal.params, { horizon: this.tmHorizon }) : null);
+
+    const fmtRate = (v) => (isFiniteNum(v) ? `${fmtFixed(v, 1)}%` : '—');
+    const fmtDelta = (v, suffix = '%') => {
+      if (!isFiniteNum(v)) return '<span class="text-muted">—</span>';
+      const cls = v > 0 ? 'text-emerald' : v < 0 ? 'text-rose' : 'text-muted';
+      return `<span class="font-mono ${cls}">${v > 0 ? '+' : ''}${fmtFixed(v, 1)}${suffix}</span>`;
+    };
+
+    const verdictMeta = {
+      improved: { label: '✅ 歷史回測優於基準', cls: 'pill-emerald' },
+      degraded: { label: '⚠️ 歷史回測弱於基準', cls: 'pill-rose' },
+      mixed: { label: '➖ 歷史回測與基準相近', cls: 'pill-amber' },
+      insufficient_sample: { label: '⚪ 樣本不足', cls: '' }
+    };
+
+    const renderStockPreviewRows = (rows, emptyText) => {
+      if (!rows || !rows.length) {
+        return `<tr><td colspan="5" class="text-muted" style="text-align:center; padding:12px;">${emptyText}</td></tr>`;
+      }
+      return rows.map((r) => {
+        const diffBadge = r.diffTag === 'added'
+          ? '<span class="pill pill-emerald" style="font-size:10.5px;">＋AI 新增</span>'
+          : r.diffTag === 'removed'
+            ? '<span class="pill pill-rose" style="font-size:10.5px;">－AI 排除</span>'
+            : '<span class="pill" style="font-size:10.5px;">維持</span>';
+        const scoreCell = isFiniteNum(r.currScore)
+          ? `<span class="font-mono"><strong>${fmtFixed(r.currScore, 2)}</strong></span>${isFiniteNum(r.scoreDelta) ? ` <span class="font-mono ${pctToneClass(r.scoreDelta)}" style="font-size:11px;">(${r.scoreDelta > 0 ? '+' : ''}${fmtFixed(r.scoreDelta, 2)})</span>` : ''}`
+          : '<span class="text-muted">—</span>';
+        return `
+          <tr>
+            <td class="font-mono" style="font-weight:700;">${r.code}</td>
+            <td>${r.name} <span class="text-muted" style="font-size:11px;">${r.sector || ''}</span></td>
+            <td class="font-mono">${r.period || '—'}</td>
+            <td>${scoreCell}${r.healthColor ? ` <span class="pill" style="font-size:10px;">${r.healthColor}</span>` : ''}</td>
+            <td>${diffBadge}</td>
+          </tr>
+        `;
+      }).join('');
+    };
+
+    const activeListRows = preview
+      ? (listTab === 'removed' ? preview.removedFromBullish : listTab === 'bearish' ? preview.bearishList : preview.bullishList)
+      : [];
+
+    return `
+      <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid ${activeCal ? 'rgba(16,185,129,0.45)' : 'var(--border-color)'}; margin-bottom:12px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <span style="font-size:12.5px; font-weight:700;">🤖 ${mktLabel} AI 參數校準與預覽清單</span>
+            ${activeCal
+              ? `<span class="pill pill-emerald" style="font-size:11px;">已套用 AI 參數${activeCal.regime ? ` · ${activeCal.regime}` : ''}</span>`
+              : '<span class="pill" style="font-size:11px;">使用預設固定參數</span>'}
+          </div>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            <button type="button" class="btn btn-primary btn-sm" data-sop-cal-copy="${mkt}">📋 複製 AI 校準 Prompt</button>
+            ${activeCal ? `<button type="button" class="btn btn-ghost btn-sm" data-sop-cal-reset="${mkt}">↺ 恢復預設</button>` : ''}
+            <button type="button" class="btn btn-ghost btn-sm" data-sop-cal-toggle="${mkt}">
+              ${isOpen ? '▲ 收合校準與清單' : '▼ 展開貼上 JSON / 套用清單'}
+            </button>
+          </div>
+        </div>
+
+        ${activeCal?.rationale ? `
+          <div class="text-muted" style="font-size:11.5px; margin-top:6px;">
+            💡 現行 AI 校準理由：${activeCal.rationale}
+            ${activeCal.updatedAt ? ` <span class="font-mono">(${activeCal.updatedAt.slice(0, 10)})</span>` : ''}
+          </div>
+        ` : ''}
+
+        ${isOpen ? `
+          <div style="margin-top:10px; padding-top:10px; border-top:1px dashed var(--border-color); display:flex; flex-direction:column; gap:10px;">
+            <div>
+              <div class="text-muted" style="font-size:11.5px; margin-bottom:4px;">
+                步驟 1：點上方「複製 AI 校準 Prompt」貼給 Gemini / AI → 步驟 2：將 AI 回覆整段貼於下方執行時光機 A/B 驗證與清單預覽（不影響原選股主清單）：
+              </div>
+              <textarea data-sop-cal-input="${mkt}" rows="4" placeholder='貼上 AI 回覆的 JSON（例如 {"market":"${mkt}","regime":"...","rationale":"...","params":{...}}）' style="width:100%; font-family:var(--font-mono, monospace); font-size:12px; padding:8px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-card); color:var(--text-main); resize:vertical;">${draft.replace(/</g, '&lt;')}</textarea>
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px;">
+                <button type="button" class="btn btn-primary btn-sm" data-sop-cal-run="${mkt}">🧪 時光機 A/B 試算與預覽清單</button>
+                ${trial?.parsed?.ok ? `<button type="button" class="btn btn-primary btn-sm" style="background:var(--accent-emerald, #10b981);" data-sop-cal-apply="${mkt}">✅ 確認套用至 ${mktLabel}</button>` : ''}
+                ${trial?.parsed?.clampedFields?.length ? `<span class="pill pill-amber" style="font-size:11px;">⚠️ 有 ${trial.parsed.clampedFields.length} 個超界參數已自動夾限至安全護欄內</span>` : ''}
+              </div>
+              ${errMsg ? `<div style="margin-top:6px; padding:8px 10px; border-radius:6px; background:rgba(244,63,94,0.12); color:var(--accent-rose, #f43f5e); font-size:12px;">⚠️ ${errMsg}</div>` : ''}
+            </div>
+
+            ${compare ? `
+              <div style="padding:10px 12px; border-radius:8px; background:var(--bg-card); border:1px solid var(--border-color);">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+                  <strong style="font-size:12px;">📊 時光機 A/B 驗證（預設基準 vs. AI 校準參數 · ${compare.horizon.short}）</strong>
+                  <span class="pill ${(verdictMeta[compare.verdict] || verdictMeta.mixed).cls}" style="font-size:11px;">
+                    ${(verdictMeta[compare.verdict] || verdictMeta.mixed).label}（校準分 ${fmtDelta(compare.delta.calibrationScoreDelta, ' 分')}）
+                  </span>
+                </div>
+                ${trial?.parsed?.rationale ? `<div class="text-muted" style="font-size:11.5px; margin-bottom:6px;">🤖 AI 判定：<strong>${trial.parsed.regime || '—'}</strong> — ${trial.parsed.rationale}</div>` : ''}
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:6px; font-size:11.5px;">
+                  <div>多空命中：<strong>${fmtRate(compare.baseline.directional.accuracyPct)}</strong> → <strong>${fmtRate(compare.candidate.directional.accuracyPct)}</strong> (${fmtDelta(compare.delta.directionalAccuracyDelta)})</div>
+                  <div>偏多勝率：<strong>${fmtRate(compare.baseline.bullish.winRatePct)}</strong> → <strong>${fmtRate(compare.candidate.bullish.winRatePct)}</strong> (${fmtDelta(compare.delta.bullishWinRateDelta)})</div>
+                  <div>偏空避險：<strong>${fmtRate(compare.baseline.bearish.avoidRatePct)}</strong> → <strong>${fmtRate(compare.candidate.bearish.avoidRatePct)}</strong> (${fmtDelta(compare.delta.bearishAvoidRateDelta)})</div>
+                  <div>訊號覆蓋：<strong>${fmtRate(compare.baseline.signalCoveragePct)}</strong> → <strong>${fmtRate(compare.candidate.signalCoveragePct)}</strong> (${fmtDelta(compare.delta.signalCoverageDelta)})</div>
+                </div>
+              </div>
+            ` : ''}
+
+            ${preview ? `
+              <div style="padding:10px 12px; border-radius:8px; background:var(--bg-card); border:1px solid var(--border-color);">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:8px;">
+                  <div>
+                    <strong style="font-size:12px;">📋 套用 AI 參數後的標的清單預覽（共評估 ${preview.counts.evaluated} 檔）</strong>
+                    <div class="text-muted" style="font-size:11px;">
+                      偏多入選 <strong>${preview.counts.bullishCount}</strong> 檔（＋新增 ${preview.counts.addedBullishCount} / －排除 ${preview.counts.removedBullishCount}）· 偏空警戒 <strong>${preview.counts.bearishCount}</strong> 檔
+                    </div>
+                  </div>
+                  <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button type="button" class="btn ${listTab === 'bullish' ? 'btn-primary' : 'btn-ghost'} btn-sm" data-sop-cal-list-tab="${mkt}:bullish">🟢 偏多入選 (${preview.counts.bullishCount})</button>
+                    <button type="button" class="btn ${listTab === 'removed' ? 'btn-primary' : 'btn-ghost'} btn-sm" data-sop-cal-list-tab="${mkt}:removed">➖ 被排除 (${preview.counts.removedBullishCount})</button>
+                    <button type="button" class="btn ${listTab === 'bearish' ? 'btn-primary' : 'btn-ghost'} btn-sm" data-sop-cal-list-tab="${mkt}:bearish">🔴 偏空警戒 (${preview.counts.bearishCount})</button>
+                  </div>
+                </div>
+                <div class="table-wrap" style="max-height:260px; overflow:auto;">
+                  <table class="data-table" style="font-size:12px;">
+                    <thead>
+                      <tr>
+                        <th>代號</th>
+                        <th>名稱 / 產業</th>
+                        <th>最新期別</th>
+                        <th>最新財報分數</th>
+                        <th>相較預設</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${renderStockPreviewRows(
+                        activeListRows,
+                        listTab === 'removed' ? '無相較預設被排除的標的。' : listTab === 'bearish' ? '目前無落入偏空警戒的標的。' : '目前無符合偏多門檻的標的。'
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+      </div>
     `;
   }
 

@@ -5,7 +5,16 @@ import {
   classifyEventConsistency,
   evaluateTimeMachine,
   buildTwRevenueTimeMachine,
-  getNextEarningsInfo
+  getNextEarningsInfo,
+  getSopCalibrationSchema,
+  normalizeSopParams,
+  classifySopSignal,
+  evaluateSopAccuracy,
+  evaluateMarketSopAccuracy,
+  compareSopParams,
+  buildSopCalibrationPrompt,
+  parseAiSopCalibrationResponse,
+  previewSopFilteredStocks
 } from '../tools/goodstock/time-machine.js';
 import { GoodStockCore } from '../tools/goodstock/core.js';
 import { UsGoodStockCore } from '../tools/goodstock/us-core.js';
@@ -192,4 +201,178 @@ test('getNextEarningsInfo computes countdown and imminent alert for both US and 
   assert.equal(twInfo.daysLeft, 5);
   assert.equal(twInfo.isImminent, true);
   assert.equal(twInfo.nextRevDateStr, '2026-05-10');
+});
+
+test('normalizeSopParams enforces TW/US guardrails and non-overlapping thresholds', () => {
+  const twSchema = getSopCalibrationSchema('TW');
+  assert.equal(twSchema.market, 'TW');
+  assert.equal(twSchema.defaults.bullishMinScore, 3.0);
+
+  // Out-of-bounds values get clamped cleanly
+  const twNorm = normalizeSopParams('TW', { bullishMinScore: 9.9, bearishMaxScore: 0.1 });
+  assert.equal(twNorm.params.bullishMinScore, 3.8);
+  assert.equal(twNorm.params.bearishMaxScore, 0.5);
+  assert.equal(twNorm.clampedFields.length, 2);
+
+  // Overlapping thresholds get separated (bearishMaxScore <= bullishMinScore - 0.2)
+  const usOverlap = normalizeSopParams('US', { bullishMinScore: 2.6, bearishMaxScore: 2.9 });
+  assert.ok(usOverlap.params.bearishMaxScore <= usOverlap.params.bullishMinScore - 0.2);
+  assert.ok(usOverlap.clampedFields.some((c) => c.reason === 'must_be_below_bullishMinScore'));
+});
+
+test('classifySopSignal and evaluateSopAccuracy compute TW & US signal win rates and low-confidence warnings', () => {
+  const mockUs = {
+    code: 'MOCKUS',
+    finHealth: {
+      yearlyHistory: [
+        { fy: 2022, avgScore: 3.6, healthColor: 'GREEN' },
+        { fy: 2023, avgScore: 4.1, healthColor: 'GREEN' },
+        { fy: 2024, avgScore: 2.8, healthColor: 'YELLOW' },
+        { fy: 2025, avgScore: 1.9, healthColor: 'RED' }
+      ]
+    },
+    eventBacktest: [
+      { period: 'FY2023', announceDate: '2024-02-28', priceAtT0: 100, priceT60: 120, retT60: 20.0, excessT60: 12.0 },
+      { period: 'FY2024', announceDate: '2025-02-28', priceAtT0: 120, priceT60: 126, retT60: 5.0, excessT60: -1.0 },
+      { period: 'FY2025', announceDate: '2026-02-28', priceAtT0: 126, priceT60: 100, retT60: -20.6, excessT60: -25.0 }
+    ]
+  };
+
+  assert.equal(classifySopSignal({ currScore: 4.1, scoreDelta: 0.5, healthColor: 'GREEN' }, 'US').key, 'bullish');
+  assert.equal(classifySopSignal({ currScore: 1.9, scoreDelta: -0.9, healthColor: 'RED' }, 'US').key, 'bearish');
+  assert.equal(classifySopSignal({ currScore: 2.8, scoreDelta: -1.3, healthColor: 'YELLOW' }, 'US').key, 'neutral');
+
+  const acc = evaluateSopAccuracy(mockUs, { market: 'US', horizon: 'T60' });
+  assert.equal(acc.sampleCount, 3);
+  assert.equal(acc.lowConfidence, true); // 3 < 4
+  assert.equal(acc.bullish.count, 1);
+  assert.equal(acc.bullish.winRatePct, 100);
+  assert.equal(acc.bullish.avgExcessPct, 12.0);
+  assert.equal(acc.bearish.count, 1);
+  assert.equal(acc.bearish.avoidRatePct, 100);
+  assert.equal(acc.neutral.count, 1);
+  assert.equal(acc.directional.accuracyPct, 100);
+});
+
+test('evaluateMarketSopAccuracy and compareSopParams evaluate separate markets and AI parameter calibration', () => {
+  const twStocks = [
+    {
+      code: 'TW01',
+      eventBacktest: [
+        { period: '2025Q1', currScore: 3.4, prevScore: 3.0, retT60: 15.0 },
+        { period: '2025Q2', currScore: 3.2, prevScore: 3.4, retT60: -10.0 },
+        { period: '2025Q3', currScore: 3.6, prevScore: 3.2, retT60: 18.0 },
+        { period: '2025Q4', currScore: 1.5, prevScore: 2.2, retT60: -12.0 }
+      ]
+    },
+    {
+      code: 'TW02',
+      eventBacktest: [
+        { period: '2025Q1', currScore: 3.5, prevScore: 3.1, retT60: 12.0 },
+        { period: '2025Q2', currScore: 3.1, prevScore: 3.5, retT60: -8.0 },
+        { period: '2025Q3', currScore: 1.4, prevScore: 2.0, retT60: -9.0 }
+      ]
+    }
+  ];
+
+  // Baseline (bullishMinDelta=0) catches 2025Q2 (declining score -> negative return)
+  const mktBase = evaluateMarketSopAccuracy(twStocks, { market: 'TW', horizon: 'T60' });
+  assert.equal(mktBase.market, 'TW');
+  assert.equal(mktBase.stocksWithEvents, 2);
+  assert.equal(mktBase.totalEvents, 7);
+  assert.equal(mktBase.bullish.count, 5);
+  assert.equal(mktBase.bullish.winRatePct, 60); // 3 of 5
+  assert.equal(mktBase.bearish.count, 2);
+  assert.equal(mktBase.bearish.avoidRatePct, 100);
+
+  // AI Candidate: require positive momentum (bullishMinDelta = 0.2) -> filters out declining quarters!
+  const cmp = compareSopParams(twStocks, {}, { bullishMinDelta: 0.2 }, { market: 'TW', horizon: 'T60' });
+  assert.equal(cmp.candidate.bullish.count, 3);
+  assert.equal(cmp.candidate.bullish.winRatePct, 100);
+  assert.equal(cmp.delta.bullishWinRateDelta, 40);
+  assert.equal(cmp.verdict, 'improved');
+});
+
+test('buildSopCalibrationPrompt and parseAiSopCalibrationResponse support fenced/prose JSON, guardrails, and market check', () => {
+  const prompt = buildSopCalibrationPrompt({
+    market: 'US',
+    macroContext: 'VIX=18 | US10Y=4.3%',
+    benchmarkT60: {
+      stocksWithEvents: 440,
+      totalEvents: 1653,
+      signalCoveragePct: 47.2,
+      calibrationScore: 50.39,
+      directional: { accuracyPct: 47.0, hitCount: 367, count: 780 },
+      bullish: { count: 358, winRatePct: 54.5, avgRetPct: 3.2, avgExcessPct: -2.8 },
+      bearish: { count: 422, avoidRatePct: 40.8, avgRetPct: 6.0 },
+      neutral: { count: 873, avgRetPct: 2.2 }
+    }
+  });
+  assert.ok(prompt.includes('美股'));
+  assert.ok(prompt.includes('VIX=18'));
+  assert.ok(prompt.includes('bullishMinScore'));
+  assert.ok(prompt.includes('"market": "US"'));
+
+  // Markdown fenced JSON with out-of-bounds value -> parsed & clamped
+  const aiReply = [
+    '根據目前利率與美股財報表現，建議如下：',
+    '```json',
+    '{"market":"US","regime":"高利率震盪","rationale":"提高偏多門檻以聚焦高品質複利股","params":{"bullishMinScore":9.5,"bullishMinDelta":0.15,"requireGreenForBullish":true}}',
+    '```'
+  ].join('\n');
+  const parsed = parseAiSopCalibrationResponse(aiReply, 'US');
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.regime, '高利率震盪');
+  assert.equal(parsed.params.bullishMinScore, 4.5); // clamped from 9.5 to max 4.5
+  assert.equal(parsed.params.bullishMinDelta, 0.15);
+  assert.equal(parsed.clampedFields.length, 1);
+
+  // Market mismatch rejected cleanly
+  const mismatch = parseAiSopCalibrationResponse(aiReply, 'TW');
+  assert.equal(mismatch.ok, false);
+  assert.ok(mismatch.error.includes('市場不符'));
+
+  // Invalid text rejected cleanly
+  const invalid = parseAiSopCalibrationResponse('沒有任何 JSON', 'TW');
+  assert.equal(invalid.ok, false);
+});
+
+test('previewSopFilteredStocks shows added/kept/removed stock diffs and UI renders AI calibration preview cleanly', async () => {
+  const usStocks = [
+    { code: 'AAA', name: 'Alpha', sector: 'Tech', price: 100, finHealth: { avgScore: 4.3, prevAvgScore: 3.9, healthColor: 'GREEN' } },
+    { code: 'BBB', name: 'Beta', sector: 'Tech', price: 80, finHealth: { avgScore: 3.6, prevAvgScore: 3.8, healthColor: 'GREEN' } },
+    { code: 'CCC', name: 'Gamma', sector: 'Health', price: 50, finHealth: { avgScore: 3.3, prevAvgScore: 3.0, healthColor: 'GREEN' } },
+    { code: 'DDD', name: 'Delta', sector: 'Retail', price: 20, finHealth: { avgScore: 1.8, prevAvgScore: 2.3, healthColor: 'RED' } }
+  ];
+
+  // Candidate raises bullishMinScore to 4.0 -> AAA kept, BBB removed from bullish, DDD bearish
+  const prevTighter = previewSopFilteredStocks(usStocks, { bullishMinScore: 4.0 }, { market: 'US' });
+  assert.equal(prevTighter.counts.bullishCount, 1);
+  assert.equal(prevTighter.bullishList[0].code, 'AAA');
+  assert.equal(prevTighter.bullishList[0].diffTag, 'kept');
+  assert.equal(prevTighter.counts.removedBullishCount, 1);
+  assert.equal(prevTighter.removedFromBullish[0].code, 'BBB');
+  assert.equal(prevTighter.counts.bearishCount, 1);
+  assert.equal(prevTighter.bearishList[0].code, 'DDD');
+
+  // Candidate lowers bullishMinScore to 3.2 -> CCC newly added!
+  const prevLooser = previewSopFilteredStocks(usStocks, { bullishMinScore: 3.2 }, { market: 'US' });
+  assert.equal(prevLooser.counts.bullishCount, 3);
+  assert.equal(prevLooser.counts.addedBullishCount, 1);
+  assert.equal(prevLooser.bullishList.find((r) => r.code === 'CCC')?.diffTag, 'added');
+
+  // UI renders AI calibration & preview panel cleanly
+  const { GoodStockUI } = await import('../tools/goodstock/ui.js');
+  const ui = new GoodStockUI();
+  ui.sopCalPanelOpen.US = true;
+  ui.sopCalTrial.US = {
+    parsed: { ok: true, regime: '高利率震盪', rationale: '聚焦高分股', params: prevTighter.candidateParams, clampedFields: [] },
+    compare: compareSopParams([], {}, prevTighter.candidateParams, { market: 'US' }),
+    preview: prevTighter
+  };
+  const html = ui._renderAiSopCalibrationBlock('US');
+  assert.ok(html.includes('複製 AI 校準 Prompt'));
+  assert.ok(html.includes('套用 AI 參數後的標的清單預覽'));
+  assert.ok(html.includes('AAA'));
+  assert.ok(html.includes('確認套用至 美股 SOP'));
 });

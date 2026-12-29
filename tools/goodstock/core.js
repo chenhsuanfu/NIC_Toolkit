@@ -1,6 +1,19 @@
 import { agentBridge } from '../../core/agent-bridge.js';
 import { GoodStockData } from './data.js';
-import { evaluateTimeMachine, buildTwRevenueTimeMachine } from './time-machine.js';
+import {
+  evaluateTimeMachine,
+  buildTwRevenueTimeMachine,
+  evaluateSopAccuracy,
+  evaluateMarketSopAccuracy,
+  compareSopParams,
+  getSopCalibrationSchema,
+  normalizeSopParams,
+  buildSopCalibrationPrompt,
+  parseAiSopCalibrationResponse,
+  previewSopFilteredStocks
+} from './time-machine.js';
+
+const TW_SOP_CALIBRATION_STORAGE_KEY = 'nic_goodstock_tw_sop_calibration_v1';
 
 const toNum = (v, fallback = 0) => {
   if (v === null || v === undefined || v === '') return fallback;
@@ -18,6 +31,7 @@ export const GoodStockCore = {
   _universeIndex: null,
   _universePromise: null,
   _enrichedCache: null,
+  _marketSopAccCache: new Map(),
 
   invalidateCache() {
     this._enrichedCache = null;
@@ -686,12 +700,15 @@ export const GoodStockCore = {
   },
 
   /**
-   * ⏳ 台股時光機驗證：逐季回推六大指標分數，對照 eventBacktest 股價變化計算一致性評分
+   * Build rolling 4-quarter six-indicator score series for a TW stock.
    */
-  getTimeMachineReport(stock, opts = {}) {
+  buildTwScoreSeries(stock) {
     const allQ = Array.isArray(stock?.quarters) ? stock.quarters : [];
+    const hasFinFields = allQ.some((q) => q && (q.opMargin !== undefined || q.eps !== undefined));
+    const evalStock = (!stock?.dataSource && allQ.length >= 4 && hasFinFields)
+      ? { ...stock, dataSource: 'finmind-batch' }
+      : stock;
     const twScoreSeries = [];
-    // Only compute windowed score when at least 4 quarters exist up to that quarter
     for (let idx = 0; idx < allQ.length; idx++) {
       const qKey = String(allQ[idx]?.q || '');
       if (!qKey) continue;
@@ -701,14 +718,185 @@ export const GoodStockCore = {
       }
       const qOffset = allQ.length - 1 - idx;
       const mOffset = qOffset * 3;
-      const win = this.scoreSixIndicatorsAtWindow(stock, qOffset, mOffset, { allowSeedFallback: false });
+      const win = this.scoreSixIndicatorsAtWindow(evalStock, qOffset, mOffset, { allowSeedFallback: false });
       twScoreSeries.push({ period: qKey, score: win.avgScore });
     }
+    return twScoreSeries;
+  },
+
+  /**
+   * ⏳ 台股時光機驗證：逐季回推六大指標分數，對照 eventBacktest 股價變化計算一致性評分
+   */
+  getTimeMachineReport(stock, opts = {}) {
+    const twScoreSeries = this.buildTwScoreSeries(stock);
     return evaluateTimeMachine(stock, {
       market: 'TW',
       horizon: opts.horizon || 'T60',
       twScoreSeries
     });
+  },
+
+  /**
+   * 🤖 讀取 / 儲存 / 重設台股 AI 校準 SOP 參數（安全降級，Node.js 環境不報錯）
+   */
+  getActiveSopCalibration() {
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(TW_SOP_CALIBRATION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || !parsed.params) return null;
+      const norm = normalizeSopParams('TW', parsed.params);
+      return {
+        market: 'TW',
+        params: norm.params,
+        regime: String(parsed.regime || ''),
+        rationale: String(parsed.rationale || ''),
+        updatedAt: String(parsed.updatedAt || '')
+      };
+    } catch (_) {
+      return null;
+    }
+  },
+
+  saveActiveSopCalibration({ params, regime = '', rationale = '' } = {}) {
+    const norm = normalizeSopParams('TW', params || {});
+    const record = {
+      market: 'TW',
+      params: norm.params,
+      regime: String(regime || '').trim(),
+      rationale: String(rationale || '').trim(),
+      updatedAt: new Date().toISOString()
+    };
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(TW_SOP_CALIBRATION_STORAGE_KEY, JSON.stringify(record));
+      }
+    } catch (_) {}
+    this._marketSopAccCache.clear();
+    return record;
+  },
+
+  resetActiveSopCalibration() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(TW_SOP_CALIBRATION_STORAGE_KEY);
+      }
+    } catch (_) {}
+    this._marketSopAccCache.clear();
+  },
+
+  /**
+   * 🎯 台股個股 SOP 準確度驗證（支援自訂 sopParams，未傳時自動套用已保存之 AI 校準參數）
+   */
+  getSopAccuracy(stock, opts = {}) {
+    const report = opts.report || this.getTimeMachineReport(stock, opts);
+    const activeParams = opts.sopParams !== undefined
+      ? opts.sopParams
+      : (this.getActiveSopCalibration()?.params || undefined);
+    return evaluateSopAccuracy(stock, {
+      market: 'TW',
+      horizon: opts.horizon || 'T60',
+      sopParams: activeParams,
+      report
+    });
+  },
+
+  /**
+   * 🎯 台股全市場 SOP 整體準確度基準（與美股完全分開統計，具快取避免重複掃描）
+   */
+  getMarketSopAccuracy(opts = {}) {
+    const stocks = Array.isArray(opts.stocks)
+      ? opts.stocks
+      : (Array.isArray(this._universeIndex?.stocks) && this._universeIndex.stocks.length > 0
+        ? this._universeIndex.stocks
+        : GoodStockData.getAllStocks());
+    const horizon = opts.horizon || 'T60';
+    const effectiveParams = opts.sopParams !== undefined
+      ? opts.sopParams
+      : (this.getActiveSopCalibration()?.params || undefined);
+    const paramsSig = effectiveParams ? JSON.stringify(effectiveParams) : 'DEFAULT';
+    const cacheKey = opts.stocks ? null : `${this._universeIndex?.updatedAt || 'seed'}:${stocks.length}:${horizon}:${paramsSig}`;
+    if (cacheKey && this._marketSopAccCache.has(cacheKey)) {
+      return this._marketSopAccCache.get(cacheKey);
+    }
+    const res = evaluateMarketSopAccuracy(stocks, {
+      market: 'TW',
+      horizon,
+      sopParams: effectiveParams,
+      getScoreSeries: (s) => this.buildTwScoreSeries(s)
+    });
+    if (cacheKey) {
+      if (this._marketSopAccCache.size > 24) this._marketSopAccCache.clear();
+      this._marketSopAccCache.set(cacheKey, res);
+    }
+    return res;
+  },
+
+  /**
+   * 🤖 台股 SOP 參數校準 A/B 對照（供 AI 校準參數使用）
+   */
+  compareSopParams(candidateParams = {}, opts = {}) {
+    const stocks = Array.isArray(opts.stocks)
+      ? opts.stocks
+      : (Array.isArray(this._universeIndex?.stocks) && this._universeIndex.stocks.length > 0
+        ? this._universeIndex.stocks
+        : GoodStockData.getAllStocks());
+    return compareSopParams(stocks, opts.baselineParams || {}, candidateParams, {
+      market: 'TW',
+      horizon: opts.horizon || 'T60',
+      getScoreSeries: (s) => this.buildTwScoreSeries(s)
+    });
+  },
+
+  /**
+   * 🤖 產生台股 AI 參數校準 Prompt（自動注入大盤風險溫度計與時光機基準）
+   */
+  buildSopCalibrationPrompt(opts = {}) {
+    const active = this.getActiveSopCalibration();
+    const activeParams = opts.activeParams || active?.params || {};
+    const benchmarkT60 = opts.benchmarkT60 || this.getMarketSopAccuracy({ horizon: 'T60', sopParams: activeParams, stocks: opts.stocks });
+    const benchmarkT20 = opts.benchmarkT20 || this.getMarketSopAccuracy({ horizon: 'T20', sopParams: activeParams, stocks: opts.stocks });
+    let macroContext = opts.macroContext || '';
+    if (!macroContext) {
+      try {
+        const mr = this.getTwseMacroRisk();
+        if (mr) macroContext = `台股大盤風險溫度計：${mr.label || mr.level || '—'}（${mr.detail || '無詳細說明'}）`;
+      } catch (_) {}
+    }
+    return buildSopCalibrationPrompt({
+      market: 'TW',
+      macroContext,
+      benchmarkT60,
+      benchmarkT20,
+      activeParams,
+      now: opts.now
+    });
+  },
+
+  parseAiSopCalibration(rawText) {
+    return parseAiSopCalibrationResponse(rawText, 'TW');
+  },
+
+  /**
+   * 📋 預覽套用 AI 參數後的台股篩選清單與增減差異（不更動原選股主清單）
+   */
+  previewSopFilteredStocks(candidateParams = {}, opts = {}) {
+    const stocks = Array.isArray(opts.stocks)
+      ? opts.stocks
+      : (Array.isArray(this._universeIndex?.stocks) && this._universeIndex.stocks.length > 0
+        ? this._universeIndex.stocks
+        : GoodStockData.getAllStocks());
+    return previewSopFilteredStocks(stocks, candidateParams, {
+      market: 'TW',
+      baselineParams: opts.baselineParams || {},
+      getScoreSeries: (s) => this.buildTwScoreSeries(s),
+      limit: opts.limit || 30
+    });
+  },
+
+  getSopCalibrationSchema() {
+    return getSopCalibrationSchema('TW');
   },
 
   /**

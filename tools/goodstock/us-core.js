@@ -11,7 +11,19 @@
  */
 
 import { agentBridge } from '../../core/agent-bridge.js';
-import { evaluateTimeMachine } from './time-machine.js';
+import {
+  evaluateTimeMachine,
+  evaluateSopAccuracy,
+  evaluateMarketSopAccuracy,
+  compareSopParams,
+  getSopCalibrationSchema,
+  normalizeSopParams,
+  buildSopCalibrationPrompt,
+  parseAiSopCalibrationResponse,
+  previewSopFilteredStocks
+} from './time-machine.js';
+
+const US_SOP_CALIBRATION_STORAGE_KEY = 'nic_goodstock_us_sop_calibration_v1';
 
 const toNum = (v) => {
   if (v === null || v === undefined || v === '') return null;
@@ -1025,6 +1037,161 @@ export const UsGoodStockCore = {
       market: 'US',
       horizon: opts.horizon || 'T60'
     });
+  },
+
+  /**
+   * 🤖 讀取 / 儲存 / 重設美股 AI 校準 SOP 參數（安全降級，Node.js 環境不報錯）
+   */
+  getActiveSopCalibration() {
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(US_SOP_CALIBRATION_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object' || !parsed.params) return null;
+      const norm = normalizeSopParams('US', parsed.params);
+      return {
+        market: 'US',
+        params: norm.params,
+        regime: String(parsed.regime || ''),
+        rationale: String(parsed.rationale || ''),
+        updatedAt: String(parsed.updatedAt || '')
+      };
+    } catch (_) {
+      return null;
+    }
+  },
+
+  saveActiveSopCalibration({ params, regime = '', rationale = '' } = {}) {
+    const norm = normalizeSopParams('US', params || {});
+    const record = {
+      market: 'US',
+      params: norm.params,
+      regime: String(regime || '').trim(),
+      rationale: String(rationale || '').trim(),
+      updatedAt: new Date().toISOString()
+    };
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(US_SOP_CALIBRATION_STORAGE_KEY, JSON.stringify(record));
+      }
+    } catch (_) {}
+    if (this._marketSopAccCache) this._marketSopAccCache.clear();
+    return record;
+  },
+
+  resetActiveSopCalibration() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(US_SOP_CALIBRATION_STORAGE_KEY);
+      }
+    } catch (_) {}
+    if (this._marketSopAccCache) this._marketSopAccCache.clear();
+  },
+
+  /**
+   * 🎯 美股個股 SOP 準確度驗證（支援自訂 sopParams，未傳時自動套用已保存之 AI 校準參數）
+   */
+  getSopAccuracy(stock, opts = {}) {
+    const report = opts.report || this.getTimeMachineReport(stock, opts);
+    const activeParams = opts.sopParams !== undefined
+      ? opts.sopParams
+      : (this.getActiveSopCalibration()?.params || undefined);
+    return evaluateSopAccuracy(stock, {
+      market: 'US',
+      horizon: opts.horizon || 'T60',
+      sopParams: activeParams,
+      report
+    });
+  },
+
+  /**
+   * 🎯 美股全市場 SOP 整體準確度基準（與台股完全分開統計，具快取避免重複掃描）
+   */
+  getMarketSopAccuracy(opts = {}) {
+    if (!this._marketSopAccCache) this._marketSopAccCache = new Map();
+    const stocks = Array.isArray(opts.stocks) ? opts.stocks : this.getRawStocks();
+    const horizon = opts.horizon || 'T60';
+    const effectiveParams = opts.sopParams !== undefined
+      ? opts.sopParams
+      : (this.getActiveSopCalibration()?.params || undefined);
+    const paramsSig = effectiveParams ? JSON.stringify(effectiveParams) : 'DEFAULT';
+    const cacheKey = opts.stocks ? null : `${this._universeIndex?.updatedAt || 'empty'}:${stocks.length}:${horizon}:${paramsSig}`;
+    if (cacheKey && this._marketSopAccCache.has(cacheKey)) {
+      return this._marketSopAccCache.get(cacheKey);
+    }
+    const res = evaluateMarketSopAccuracy(stocks, {
+      market: 'US',
+      horizon,
+      sopParams: effectiveParams
+    });
+    if (cacheKey) {
+      if (this._marketSopAccCache.size > 24) this._marketSopAccCache.clear();
+      this._marketSopAccCache.set(cacheKey, res);
+    }
+    return res;
+  },
+
+  /**
+   * 🤖 美股 SOP 參數校準 A/B 對照（供 AI 校準參數使用）
+   */
+  compareSopParams(candidateParams = {}, opts = {}) {
+    const stocks = Array.isArray(opts.stocks) ? opts.stocks : this.getRawStocks();
+    return compareSopParams(stocks, opts.baselineParams || {}, candidateParams, {
+      market: 'US',
+      horizon: opts.horizon || 'T60'
+    });
+  },
+
+  /**
+   * 🤖 產生美股 AI 參數校準 Prompt（自動注入 Step 0 大環境與時光機基準）
+   */
+  buildSopCalibrationPrompt(opts = {}) {
+    const active = this.getActiveSopCalibration();
+    const activeParams = opts.activeParams || active?.params || {};
+    const benchmarkT60 = opts.benchmarkT60 || this.getMarketSopAccuracy({ horizon: 'T60', sopParams: activeParams, stocks: opts.stocks });
+    const benchmarkT20 = opts.benchmarkT20 || this.getMarketSopAccuracy({ horizon: 'T20', sopParams: activeParams, stocks: opts.stocks });
+    let macroContext = opts.macroContext || '';
+    if (!macroContext) {
+      const mr = opts.marketRegime || this._universeIndex?.marketRegime || null;
+      if (mr) {
+        const parts = [];
+        if (mr.regimeLabel || mr.regime) parts.push(`美股體制：${mr.regimeLabel || mr.regime}`);
+        if (mr.spyPrice != null) parts.push(`SPY=${mr.spyPrice}`);
+        if (mr.qqqPrice != null) parts.push(`QQQ=${mr.qqqPrice}`);
+        if (mr.vix != null) parts.push(`VIX=${mr.vix}`);
+        if (mr.us10y != null) parts.push(`US10Y=${mr.us10y}%`);
+        if (parts.length) macroContext = parts.join(' | ');
+      }
+    }
+    return buildSopCalibrationPrompt({
+      market: 'US',
+      macroContext,
+      benchmarkT60,
+      benchmarkT20,
+      activeParams,
+      now: opts.now
+    });
+  },
+
+  parseAiSopCalibration(rawText) {
+    return parseAiSopCalibrationResponse(rawText, 'US');
+  },
+
+  /**
+   * 📋 預覽套用 AI 參數後的美股篩選清單與增減差異（不更動原選股主清單）
+   */
+  previewSopFilteredStocks(candidateParams = {}, opts = {}) {
+    const stocks = Array.isArray(opts.stocks) ? opts.stocks : this.getRawStocks();
+    return previewSopFilteredStocks(stocks, candidateParams, {
+      market: 'US',
+      baselineParams: opts.baselineParams || {},
+      limit: opts.limit || 30
+    });
+  },
+
+  getSopCalibrationSchema() {
+    return getSopCalibrationSchema('US');
   }
 };
 
