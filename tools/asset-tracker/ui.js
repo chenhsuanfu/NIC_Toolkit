@@ -1,5 +1,6 @@
 import { AssetCore, FS_SHEET_URL } from './core.js';
 import { bindTwoStepConfirm } from '../../core/nav-history.js';
+import { renderAiAdvisorPanel, bindAiAdvisorPanel } from '../../core/ai-advisor.js';
 
 const toNum = (v, fallback = 0) => {
   if (v === null || v === undefined || v === '') return fallback;
@@ -42,6 +43,7 @@ export class AssetTrackerUI {
   constructor() {
     this.activeTab = 'accounts'; // accounts | analytics | salary | logs | debts
     this.activeForm = null; // null | expense | account_log | salary
+    this.aiAdvisorState = { scope: 'asset', open: false, maskAmounts: true, draft: '', error: '', activeReport: null };
     this.selectedMainCat = '';
     this.selectedNature = '支出';
     this.filterAttr = 'ALL';
@@ -240,6 +242,8 @@ export class AssetTrackerUI {
         <button class="sub-tab ${this.activeTab === 'logs' ? 'active' : ''}" data-tab="logs">開銷與流水</button>
         <button class="sub-tab ${this.activeTab === 'debts' ? 'active' : ''}" data-tab="debts">負債</button>
       </div>
+
+      ${renderAiAdvisorPanel(this.aiAdvisorState, 'asset')}
 
       ${this.activeTab === 'accounts' ? this._renderAccountsTab(state, opts, sum) : ''}
       ${this.activeTab === 'monthly' ? this._renderMonthlyTab(state) : ''}
@@ -797,6 +801,12 @@ export class AssetTrackerUI {
 
   // ---------------- Events ----------------
   _bindEvents(container, state, store, showToast) {
+    bindAiAdvisorPanel(container, this.aiAdvisorState, {
+      state,
+      defaultScope: 'asset',
+      rerender: () => this.render(container, store.getState(), store, showToast),
+      showToast
+    });
     container.querySelectorAll('[data-ef-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.efMode = btn.getAttribute('data-ef-mode') || 'fixed';

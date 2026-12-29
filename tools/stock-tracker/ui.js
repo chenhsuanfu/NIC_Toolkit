@@ -1,4 +1,5 @@
 import { StockCore } from './core.js';
+import { renderAiAdvisorPanel, bindAiAdvisorPanel } from '../../core/ai-advisor.js';
 
 const toNum = (v, fallback = 0) => {
   if (v === null || v === undefined || v === '') return fallback;
@@ -28,6 +29,7 @@ export class StockTrackerUI {
     this.filterType = 'ALL';
     this.searchQuery = '';
     this.showAddForm = false;
+    this.aiAdvisorState = { scope: 'stock', open: false, maskAmounts: true, draft: '', error: '', activeReport: null };
 
     // Rebalance state
     this.rebalancePool = '進攻型';
@@ -302,6 +304,9 @@ export class StockTrackerUI {
 
       <!-- Collapsible New Stock Entry Form -->
       ${this.showAddForm ? this._renderAddTradeModal(options) : ''}
+
+      <!-- Shared AI Portfolio & CFO Advisor Panel -->
+      ${renderAiAdvisorPanel(this.aiAdvisorState, 'stock')}
 
       <!-- Active Tab View -->
       <div id="stock-tab-body">
@@ -1317,6 +1322,12 @@ export class StockTrackerUI {
   }
 
   _bindEvents(container, state, store, showToast) {
+    bindAiAdvisorPanel(container, this.aiAdvisorState, {
+      state,
+      defaultScope: 'stock',
+      rerender: () => this.render(container, store.getState(), store, showToast),
+      showToast
+    });
     container.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.activeTab = btn.getAttribute('data-tab');
