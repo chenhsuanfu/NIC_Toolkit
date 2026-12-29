@@ -4,6 +4,8 @@ import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorning
 import { HORIZON_OPTIONS } from './time-machine.js';
 import { GasApiClient } from '../../core/api-client.js';
 
+const escAttr = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
 const fmtPriceDate = (stock) => {
   const raw = stock?.asOfDate || stock?.lastPriceDate || stock?.priceUpdatedAt || '';
   const m = String(raw).match(/\d{4}-\d{2}-\d{2}/);
@@ -1002,6 +1004,7 @@ export class GoodStockUI {
           <strong>模型說明（${fv.modelLabel || fv.method}）：</strong>${fv.reason}
           ${a.growthCapped ? '<span class="pill pill-amber" style="margin-left:6px; font-size:10.5px;">已套用 25% 成長率保守封頂</span>' : ''}
           ${a.normalizedFcfUsed ? '<span class="pill pill-blue" style="margin-left:6px; font-size:10.5px;">已平滑單年資本支出</span>' : ''}
+          ${ov.aiRemark ? `<div style="margin-top:6px; padding:5px 8px; border-radius:6px; background:rgba(59,130,246,0.12); color:var(--accent-blue); font-size:11.5px;"><strong>📝 AI 公允價備註：</strong>${escAttr(ov.aiRemark)}</div>` : ''}
           ${fv.applicable && fv.pvBreakdown ? `<div class="text-muted" style="font-size:11px; margin-top:4px;">現值結構：第一階段(5年) ${fv.pvBreakdown.stage1Pct}% · 第二階段(衰退期) ${fv.pvBreakdown.stage2Pct}% · 第三階段(永續終值) ${fv.pvBreakdown.terminalPct}% · 每股 FCF $${fmtFixed(fv.fcfPerShare, 2)}</div>` : ''}
         </div>
 
@@ -1028,6 +1031,10 @@ export class GoodStockUI {
               <label style="display:flex; flex-direction:column; gap:4px;">
                 <span>折現率 WACC (%)</span>
                 <input type="number" class="form-input font-mono" id="us-fv-wacc" data-us-fv-code="${stock.code}" inputmode="decimal" min="5.5" max="16.0" step="0.1" value="${a.discountRatePct ?? 9.5}" />
+              </label>
+              <label style="display:flex; flex-direction:column; gap:4px; grid-column:1 / -1;">
+                <span>📝 AI 公允價備註 (Remark，純參考不影響公式)</span>
+                <input type="text" class="form-input" id="us-fv-remark" data-us-fv-code="${stock.code}" placeholder="例如：AI估 $260-$300 · 本業$80+題材$310" value="${escAttr(ov.aiRemark || '')}" />
               </label>
             </div>
           </div>
@@ -2256,6 +2263,7 @@ export class GoodStockUI {
           <div class="text-muted" style="font-size:11.5px;">現價 $${fmtNum(stock.price, 1)}${fmtPriceDate(stock) ? ` (${fmtPriceDate(stock)})` : ''} · ${mosTxt}</div>
         </div>
         <div class="text-muted" style="font-size:11.5px; margin-top:4px;">${fv.reason}</div>
+        ${ov.aiRemark ? `<div style="margin-top:6px; padding:5px 8px; border-radius:6px; background:rgba(59,130,246,0.12); color:var(--accent-blue); font-size:11.5px;"><strong>📝 AI 公允價備註：</strong>${escAttr(ov.aiRemark)}</div>` : ''}
         ${cycleBanner}
         ${fv.applicable ? `
           <div style="margin-top:8px; padding:10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(255,255,255,0.02));">
@@ -2282,6 +2290,10 @@ export class GoodStockUI {
               <label style="display:flex; flex-direction:column; gap:3px;">
                 <span>折現率 WACC (%)</span>
                 <input type="number" class="form-input font-mono" id="tw-fv-wacc" data-tw-fv-code="${stock.code}" inputmode="decimal" min="6.0" max="15.0" step="0.1" placeholder="選填" value="${a.discountRatePct ?? ''}" />
+              </label>
+              <label style="display:flex; flex-direction:column; gap:3px; grid-column:1 / -1;">
+                <span>📝 AI 公允價備註 (Remark，純參考不影響公式)</span>
+                <input type="text" class="form-input" id="tw-fv-remark" data-tw-fv-code="${stock.code}" placeholder="例如：AI估 $190-$225（中位數 $208）" value="${escAttr(ov.aiRemark || '')}" />
               </label>
             </div>
           </div>
@@ -3415,12 +3427,15 @@ export class GoodStockUI {
         const moatEl = container.querySelector('#us-fv-moat');
         const growthEl = container.querySelector('#us-fv-growth');
         const waccEl = container.querySelector('#us-fv-wacc');
+        const remarkEl = container.querySelector('#us-fv-remark');
         const next = {};
         if (moatEl?.value && MOAT_META[moatEl.value]) next.moat = moatEl.value;
         const gVal = Number(growthEl?.value);
         if (Number.isFinite(gVal)) next.growthRatePct = gVal;
         const wVal = Number(waccEl?.value);
         if (Number.isFinite(wVal)) next.discountRatePct = wVal;
+        const rmk = String(remarkEl?.value || '').trim();
+        if (rmk) next.aiRemark = rmk;
         this.usFvOverrides[code] = next;
         this._saveUsFvOverrides();
         if (showToast) showToast(`💾 已儲存 ${code} 公允價參數並同步更新列表`);
@@ -3700,10 +3715,13 @@ export class GoodStockUI {
         const pbEl = container.querySelector('#tw-fv-pb');
         const gEl = container.querySelector('#tw-fv-growth');
         const wEl = container.querySelector('#tw-fv-wacc');
+        const rEl = container.querySelector('#tw-fv-remark');
         if (peEl && peEl.value !== '' && Number.isFinite(Number(peEl.value))) next.fairPe = Number(peEl.value);
         if (pbEl && pbEl.value !== '' && Number.isFinite(Number(pbEl.value))) next.fairPb = Number(pbEl.value);
         if (gEl && gEl.value !== '' && Number.isFinite(Number(gEl.value))) next.growthRatePct = Number(gEl.value);
         if (wEl && wEl.value !== '' && Number.isFinite(Number(wEl.value))) next.discountRatePct = Number(wEl.value);
+        const rmk = String(rEl?.value || '').trim();
+        if (rmk) next.aiRemark = rmk;
         this.twFvOverrides[code] = next;
         this._saveTwFvOverrides();
         if (showToast) showToast(`💾 已儲存台股 ${code} 公允價參數並同步更新 SOP`);
