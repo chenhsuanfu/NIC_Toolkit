@@ -184,6 +184,11 @@ function doPost(e) {
       return jsonResponse_({ ok: true, data: result });
     }
 
+    if (body.action === 'analyzeStockValuation') {
+      const result = analyzeStockValuation_(body.payload || {}, Boolean(body.refresh));
+      return jsonResponse_({ ok: true, data: result });
+    }
+
     if (body.action !== 'batchMutate' || !Array.isArray(body.mutations)) {
       throw new Error('Invalid action or mutations array');
     }
@@ -988,4 +993,90 @@ function fetchYahooQuoteSummary_(sym) {
   if (qsResp.getResponseCode() !== 200) return null;
   var qsJson = JSON.parse(qsResp.getContentText());
   return qsJson && qsJson.quoteSummary && qsJson.quoteSummary.result && qsJson.quoteSummary.result[0] || null;
+}
+
+/**
+ * Optional Gemini API Valuation Calibration (uses Script Property GEMINI_API_KEY).
+ * Gracefully returns { configured: false } when key is not set so users can use 1-click Prompt copy instead.
+ */
+function analyzeStockValuation_(payload, forceRefresh) {
+  var props = PropertiesService.getScriptProperties();
+  var apiKey = String(props.getProperty('GEMINI_API_KEY') || '').trim();
+  var model = String(props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash').trim();
+  if (!apiKey) {
+    return {
+      configured: false,
+      error: '尚未在 GAS 指令碼屬性設定 GEMINI_API_KEY（可至 Google AI Studio 免費申請，或直接點「📋 複製 AI 估值 Prompt」貼到 Google AI Pro）'
+    };
+  }
+
+  var market = String(payload.market || 'US').toUpperCase();
+  var code = String(payload.code || '').trim().toUpperCase();
+  var prompt = String(payload.prompt || '').trim();
+  if (!code || !prompt) throw new Error('Missing code or prompt for analyzeStockValuation');
+
+  var cache = CacheService.getScriptCache();
+  var cacheKey = 'AI_VAL_V1_' + market + '_' + code;
+  if (!forceRefresh) {
+    var cached = cache.get(cacheKey);
+    if (cached) {
+      try {
+        var parsedCache = JSON.parse(cached);
+        parsedCache.fromCache = true;
+        return parsedCache;
+      } catch (e) {}
+    }
+  }
+
+  var schemaPrompt = prompt + '\n\n' +
+    '請務必只回傳一個合法 JSON 物件（不要加上 markdown 程式碼區塊標記），欄位如下：\n' +
+    '{"moat":"WIDE|NARROW|NONE","suggestedGrowthPct":數字,"suggestedWaccPct":數字,"fairValueRange":"字串(如 $260-$300)","summary":"兩句話總結估值與護城河","catalysts":["催化劑1","催化劑2"],"risks":["風險1","風險2"]}';
+
+  var url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
+  var resp = UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    muteHttpExceptions: true,
+    payload: JSON.stringify({
+      contents: [{ parts: [{ text: schemaPrompt }] }],
+      generationConfig: {
+        temperature: 0.3,
+        responseMimeType: 'application/json'
+      }
+    })
+  });
+
+  var httpCode = resp.getResponseCode();
+  var rawText = resp.getContentText();
+  if (httpCode !== 200) {
+    throw new Error('Gemini API 回應錯誤 (HTTP ' + httpCode + '): ' + String(rawText).slice(0, 180));
+  }
+
+  var apiJson = JSON.parse(rawText);
+  var textOut = apiJson && apiJson.candidates && apiJson.candidates[0] &&
+    apiJson.candidates[0].content && apiJson.candidates[0].content.parts &&
+    apiJson.candidates[0].content.parts[0] && apiJson.candidates[0].content.parts[0].text;
+  if (!textOut) throw new Error('Gemini API 未回傳有效文字內容');
+
+  var cleaned = String(textOut).replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim();
+  var aiObj = JSON.parse(cleaned);
+
+  var out = {
+    configured: true,
+    fromCache: false,
+    model: model,
+    market: market,
+    code: code,
+    analyzedAt: new Date().toISOString(),
+    moat: /^(WIDE|NARROW|NONE)$/i.test(String(aiObj.moat || '')) ? String(aiObj.moat).toUpperCase() : 'NARROW',
+    suggestedGrowthPct: isFinite(Number(aiObj.suggestedGrowthPct)) ? Math.round(Number(aiObj.suggestedGrowthPct) * 10) / 10 : null,
+    suggestedWaccPct: isFinite(Number(aiObj.suggestedWaccPct)) ? Math.round(Number(aiObj.suggestedWaccPct) * 10) / 10 : null,
+    fairValueRange: String(aiObj.fairValueRange || '—'),
+    summary: String(aiObj.summary || ''),
+    catalysts: Array.isArray(aiObj.catalysts) ? aiObj.catalysts.slice(0, 3).map(String) : [],
+    risks: Array.isArray(aiObj.risks) ? aiObj.risks.slice(0, 3).map(String) : []
+  };
+
+  try { cache.put(cacheKey, JSON.stringify(out), 21600); } catch (e) {}
+  return out;
 }

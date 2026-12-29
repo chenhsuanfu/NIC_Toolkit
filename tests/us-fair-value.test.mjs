@@ -7,8 +7,10 @@ import {
   UsGoodStockCore,
   MOAT_META,
   inferEconomicMoat,
-  estimateMorningstarFairValue
+  estimateMorningstarFairValue,
+  buildUsAiValuationPrompt
 } from '../tools/goodstock/us-core.js';
+import { GoodStockCore } from '../tools/goodstock/core.js';
 import { GoodStockUI } from '../tools/goodstock/ui.js';
 import { agentBridge } from '../core/agent-bridge.js';
 
@@ -21,7 +23,7 @@ test('inferEconomicMoat classifies WIDE, NARROW, and NONE accurately', () => {
     finHealth: { healthColor: 'GREEN', avgScore: 4.1, roicPct: 28, dims: { profitability: 5 } }
   });
   assert.equal(wide.key, 'WIDE');
-  assert.equal(wide.fadeYears, 10);
+  assert.equal(wide.fadeYears, 12);
 
   const narrow = inferEconomicMoat({
     operatingMarginPct: 14,
@@ -29,7 +31,7 @@ test('inferEconomicMoat classifies WIDE, NARROW, and NONE accurately', () => {
     finHealth: { healthColor: 'YELLOW', avgScore: 3.0, roicPct: 12, dims: { profitability: 3 } }
   });
   assert.equal(narrow.key, 'NARROW');
-  assert.equal(narrow.fadeYears, 5);
+  assert.equal(narrow.fadeYears, 7);
 
   const none = inferEconomicMoat({
     operatingMarginPct: 4,
@@ -37,7 +39,7 @@ test('inferEconomicMoat classifies WIDE, NARROW, and NONE accurately', () => {
     finHealth: { healthColor: 'RED', avgScore: 1.5, roicPct: 3, dims: { profitability: 1 } }
   });
   assert.equal(none.key, 'NONE');
-  assert.equal(none.fadeYears, 2);
+  assert.equal(none.fadeYears, 3);
 });
 
 test('estimateMorningstarFairValue computes 3-stage DCF, caps growth at 25%, and handles overrides', () => {
@@ -81,7 +83,7 @@ test('estimateMorningstarFairValue computes 3-stage DCF, caps growth at 25%, and
   assert.ok(conservative.fairValue < fv.fairValue, 'higher WACC and lower growth must reduce fairValue');
 });
 
-test('estimateMorningstarFairValue degrades gracefully for Financials and negative FCF', () => {
+test('estimateMorningstarFairValue provides calibrated fallbacks for Financials, CapEx-negative FCF, and degrades cleanly when data missing', () => {
   const bank = {
     code: 'JPM',
     sector: 'Financial Services',
@@ -89,26 +91,51 @@ test('estimateMorningstarFairValue degrades gracefully for Financials and negati
     price: 300,
     marketCapB: 800,
     freeCashflowB: 40,
+    roePct: 18,
     forwardPe: 12.5
   };
   const fvBank = estimateMorningstarFairValue(bank);
-  assert.equal(fvBank.applicable, false);
-  assert.equal(fvBank.method, 'PE_FALLBACK');
-  assert.equal(fvBank.fairValue, null);
+  assert.equal(fvBank.applicable, true);
+  assert.equal(fvBank.method, 'FINANCIAL_PE');
+  assert.ok(fvBank.fairValue > 300, 'JPM with 18% ROE and 12.5x Fwd PE should value above 12.5x');
 
-  const negFcf = {
-    code: 'AMZN',
-    sector: 'Consumer Cyclical',
-    industry: 'Internet Retail',
-    price: 250,
-    marketCapB: 2600,
-    freeCashflowB: -15,
-    forwardPe: 25
+  const negFcfWithHistory = {
+    code: 'GOOGL',
+    sector: 'Communication Services',
+    industry: 'Internet Content & Information',
+    price: 290,
+    marketCapB: 3500,
+    freeCashflowB: -1.16,
+    fcfMarginPct: -0.25,
+    revenueGrowthPct: 15,
+    forwardPe: 19,
+    finHealth: {
+      healthColor: 'GREEN',
+      avgScore: 3.9,
+      roicPct: 22,
+      dims: { profitability: 5 },
+      yearlyHistory: [
+        { fy: '2025', revYoYPct: 15, fcfMarginPct: 18.2 },
+        { fy: '2024', revYoYPct: 14, fcfMarginPct: 20.8 }
+      ]
+    }
   };
-  const fvNeg = estimateMorningstarFairValue(negFcf);
-  assert.equal(fvNeg.applicable, false);
-  assert.equal(fvNeg.method, 'PE_FALLBACK');
-  assert.equal(fvNeg.fairValue, null);
+  const fvCapex = estimateMorningstarFairValue(negFcfWithHistory);
+  assert.equal(fvCapex.applicable, true);
+  assert.equal(fvCapex.assumptions.normalizedFcfUsed, true);
+  assert.ok(fvCapex.fairValue > 200);
+
+  const unprofitable = {
+    code: 'BURN',
+    sector: 'Technology',
+    price: 50,
+    marketCapB: 10,
+    freeCashflowB: -2,
+    forwardPe: null
+  };
+  const fvBurn = estimateMorningstarFairValue(unprofitable);
+  assert.equal(fvBurn.applicable, false);
+  assert.equal(fvBurn.fairValue, null);
 });
 
 test('US SOP v3 scoring integrates Fair Value (35+25+25+15) and gates 1-star severely overvalued stocks', () => {
@@ -206,10 +233,17 @@ test('Batch evaluation on real 503-stock us-universe-index.json runs fast with z
     assert.equal(batchOut.data.count, 4);
     assert.equal(batchOut.data.results[0].found, true);
     assert.equal(batchOut.data.results[0].applicable, true);
-    assert.equal(batchOut.data.results[2].applicable, false); // JPM financial
+    assert.equal(batchOut.data.results[2].applicable, true); // JPM financial PE fallback
+    assert.equal(batchOut.data.results[2].method, 'FINANCIAL_PE');
     assert.equal(batchOut.data.results[3].found, false);
 
-    // UI renders Fair Value column, filter checkbox, and interactive Fair Value modal tab
+    // AI Valuation Prompt builders produce rich prompts for US and TW
+    const usPrompt = buildUsAiValuationPrompt(realIndex.stocks[0]);
+    assert.ok(usPrompt.includes('AAPL') && usPrompt.includes('護城河'));
+    const twPrompt = GoodStockCore.buildTwAiValuationPrompt({ code: '2330', name: '台積電', industry: '半導體業', price: 1000, pe: 20 });
+    assert.ok(twPrompt.includes('2330') && twPrompt.includes('景氣') || twPrompt.includes('週期'));
+
+    // UI renders Fair Value column, filter checkbox, interactive DCF controls, and dual-track AI buttons
     const ui = new GoodStockUI();
     ui._universeTriggered = true;
     ui._usUniverseTriggered = true;
@@ -224,6 +258,8 @@ test('Batch evaluation on real 503-stock us-universe-index.json runs fast with z
     assert.ok(container.innerHTML.includes('id="us-fv-moat"'));
     assert.ok(container.innerHTML.includes('id="us-fv-growth"'));
     assert.ok(container.innerHTML.includes('id="us-fv-wacc"'));
+    assert.ok(container.innerHTML.includes('data-ai-copy-prompt="US:AAPL"'));
+    assert.ok(container.innerHTML.includes('data-ai-run-val="US:AAPL"'));
   } finally {
     UsGoodStockCore.clearUniverseIndex();
   }

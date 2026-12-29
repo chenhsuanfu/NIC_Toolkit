@@ -1412,6 +1412,39 @@ export const GoodStockCore = {
   },
 
   /**
+   * Build a structured Traditional Chinese prompt for Taiwan stock AI valuation calibration.
+   */
+  buildTwAiValuationPrompt(stock) {
+    const fv = this.estimateTwFairValue(stock);
+    const q4 = (stock?.quarters || []).slice(-4).map((q) =>
+      `- ${q.q}: 營收 ${q.revM ?? '—'}M (YoY ${q.revYoY ?? '—'}%), 營益率 ${q.opMargin ?? '—'}%, EPS ${q.eps ?? '—'}, 累計FCF ${q.fcfM ?? '—'}M`
+    ).join('\n') || '- 無季報資料';
+    const cycleLine = fv.cycleAlert ? `- 景氣循環位階：${fv.cycleAlert.label} (${fv.cycleAlert.advice})` : '';
+
+    return [
+      `你是一位專精台股基本面與產業週期的資深估值分析師，請針對以下台股進行「公允價值與買點風險深度診斷」：`,
+      ``,
+      `【標的資訊】`,
+      `- 代號與名稱：${stock.code} ${stock.name || ''} (${stock.industry || '—'})`,
+      `- 現價：$${stock.price ?? '—'} ｜ 市值：${stock.marketCap ?? '—'} 億 ｜ PE：${stock.pe ?? '—'} ｜ PB：${stock.pb ?? '—'} ｜ 殖利率：${stock.yield ?? '—'}%`,
+      `- 六大指標均分：${stock.sixEval?.current?.avgScore ?? '—'} / 4.0`,
+      ``,
+      `【近 4 季財報】`,
+      q4,
+      ``,
+      `【系統產業分流初估】`,
+      `- 模型：${fv.modelType} ｜ 預估公允價：${fv.applicable ? `$${fv.fairValue} (${fv.stars}★, 安全邊際 ${fv.marginOfSafetyPct}%)` : '不適用'}`,
+      `- 說明：${fv.reason}`,
+      cycleLine,
+      ``,
+      `請用繁體中文簡潔回答：`,
+      `1. 目前該公司處於產業週期的哪個階段（擴張 / 高峰 / 衰退 / 谷底轉折）？是否可能有資本支出或景氣高點低 PE 陷阱？`,
+      `2. 合理本益比/淨值比區間與預估公允價區間（新台幣），並比較目前股價的安全邊際。`,
+      `3. 未來 6~12 個月最關鍵的 2 個上行催化劑與 2 個最大風險。`
+    ].filter(Boolean).join('\n');
+  },
+
+  /**
    * 4-Step Winning Stock SOP Funnel (Fundamental x Momentum x Institutional Chip x TW Fair Value)
    */
   runFourStepSop(state, { style = 'golden', requireMomentum = false, onlyUndervalued = false, minStars = 0, limit = 20 } = {}) {

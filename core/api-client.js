@@ -111,4 +111,32 @@ export class GasApiClient {
     }
     return json.data;
   }
+
+  /**
+   * Optional Gemini API Valuation Calibration via GAS proxy.
+   */
+  static async analyzeStockValuation(payload, { refresh = false } = {}) {
+    const { gasUrl, apiToken } = this.getCredentials();
+    if (!gasUrl || !apiToken) {
+      throw new Error('尚未設定 GAS 雲端連線，請先完成配對，或使用「📋 複製 AI 估值 Prompt」貼至 Google AI Pro');
+    }
+    const res = await fetch(gasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'analyzeStockValuation',
+        token: apiToken,
+        payload,
+        refresh: Boolean(refresh)
+      })
+    });
+    if (!res.ok) {
+      throw new Error(`GAS AI 代理回應錯誤 (HTTP ${res.status})`);
+    }
+    const json = await res.json();
+    if (!json.ok) {
+      throw new Error(json.error || 'AI 估值診斷失敗（請確認已重新部署新版 Code.gs）');
+    }
+    return json.data;
+  }
 }

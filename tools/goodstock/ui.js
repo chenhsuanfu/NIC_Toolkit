@@ -1,6 +1,6 @@
 import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
-import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorningstarFairValue } from './us-core.js';
+import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorningstarFairValue, buildUsAiValuationPrompt } from './us-core.js';
 import { HORIZON_OPTIONS } from './time-machine.js';
 import { GasApiClient } from '../../core/api-client.js';
 
@@ -94,6 +94,8 @@ export class GoodStockUI {
     this.usSopInspectCode = null;
     this.usSopSearchQuery = '';
     this.usFvOverrides = {};
+    this.aiValCache = {};
+    this.aiValLoadingKey = null;
     this.isFetchingUsLive = false;
     this.usSopSort = { col: 'totalScore', dir: 'desc' };
     this._usUniverseTriggered = false;
@@ -847,6 +849,49 @@ export class GoodStockUI {
     `;
   }
 
+  _renderAiValuationSection(market, stock) {
+    const key = `${market}:${stock.code}`;
+    const isLoading = this.aiValLoadingKey === key;
+    const aiRes = this.aiValCache[key] || null;
+    return `
+      <div style="margin-top:8px; padding:10px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(59,130,246,0.04));">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+          <div style="font-size:12px; font-weight:700;">🤖 AI 護城河與公允價深度診斷</div>
+          <div style="display:flex; flex-wrap:wrap; gap:6px;">
+            <button type="button" class="btn btn-ghost btn-sm" data-ai-copy-prompt="${key}">📋 複製 AI 估值 Prompt</button>
+            <button type="button" class="btn btn-primary btn-sm" data-ai-run-val="${key}" ${isLoading ? 'disabled' : ''}>
+              ${isLoading ? '⏳ AI 分析中...' : '🤖 AI 自動診斷'}
+            </button>
+          </div>
+        </div>
+        ${aiRes ? (aiRes.configured === false ? `
+          <div class="text-muted" style="font-size:11.5px; margin-top:8px; line-height:1.5;">
+            ℹ️ ${aiRes.error}
+          </div>
+        ` : `
+          <div style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border-color); font-size:12px; display:flex; flex-direction:column; gap:6px;">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+              <span class="pill pill-blue">AI 建議區間 ${aiRes.fairValueRange || '—'}</span>
+              <span class="pill">護城河 ${aiRes.moat || '—'}</span>
+              ${isFiniteNum(aiRes.suggestedGrowthPct) ? `<span class="pill">建議成長 ${aiRes.suggestedGrowthPct}%</span>` : ''}
+              ${isFiniteNum(aiRes.suggestedWaccPct) ? `<span class="pill">建議 WACC ${aiRes.suggestedWaccPct}%</span>` : ''}
+              ${market === 'US' && (isFiniteNum(aiRes.suggestedGrowthPct) || isFiniteNum(aiRes.suggestedWaccPct)) ? `
+                <button type="button" class="btn btn-primary btn-sm" data-ai-apply-us="${stock.code}" style="padding:2px 8px; font-size:11px;">✨ 套入滑桿重算</button>
+              ` : ''}
+            </div>
+            <div style="line-height:1.5;">${aiRes.summary || ''}</div>
+            ${(aiRes.catalysts?.length || aiRes.risks?.length) ? `
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:8px; font-size:11.5px;">
+                ${aiRes.catalysts?.length ? `<div><strong class="text-emerald">▲ 上行催化：</strong>${aiRes.catalysts.join('；')}</div>` : ''}
+                ${aiRes.risks?.length ? `<div><strong class="text-rose">▼ 核心風險：</strong>${aiRes.risks.join('；')}</div>` : ''}
+              </div>
+            ` : ''}
+          </div>
+        `) : `<div class="text-muted" style="font-size:11px; margin-top:4px;">可免費一鍵複製 Prompt 貼至 Google AI Pro，或於 GAS 設定 GEMINI_API_KEY 啟用一鍵自動校準。</div>`}
+      </div>
+    `;
+  }
+
   _renderUsFairValueBlock(stock) {
     const ov = this.usFvOverrides[stock.code] || {};
     const fv = estimateMorningstarFairValue(stock, ov);
@@ -896,8 +941,9 @@ export class GoodStockUI {
         </div>
 
         <div style="padding:9px 12px; border-radius:8px; background:var(--bg-subtle); font-size:12px; line-height:1.5;">
-          <strong>模型說明：</strong>${fv.reason}
+          <strong>模型說明（${fv.modelLabel || fv.method}）：</strong>${fv.reason}
           ${a.growthCapped ? '<span class="pill pill-amber" style="margin-left:6px; font-size:10.5px;">已套用 25% 成長率保守封頂</span>' : ''}
+          ${a.normalizedFcfUsed ? '<span class="pill pill-blue" style="margin-left:6px; font-size:10.5px;">已平滑單年資本支出</span>' : ''}
           ${fv.applicable && fv.pvBreakdown ? `<div class="text-muted" style="font-size:11px; margin-top:4px;">現值結構：第一階段(5年) ${fv.pvBreakdown.stage1Pct}% · 第二階段(衰退期) ${fv.pvBreakdown.stage2Pct}% · 第三階段(永續終值) ${fv.pvBreakdown.terminalPct}% · 每股 FCF $${fmtFixed(fv.fcfPerShare, 2)}</div>` : ''}
         </div>
 
@@ -926,9 +972,10 @@ export class GoodStockUI {
           </div>
         ` : `
           <div style="padding:10px 12px; border-radius:8px; border:1px dashed var(--border-color); font-size:12px;">
-            此標的因產業特性或最新自由現金流為負而不適用 FCF 折現；系統已自動改用 <strong>Fwd PE (${fmtFixed(stock.forwardPe, 1)}) / PEG (${fmtFixed(stock.pegRatio, 2)})</strong> 給予估值分（${dims.fairValue ?? 0}/25）。
+            此標的因產業特性或缺少前瞻數據而不適用公允價模型；系統已自動改用 <strong>Fwd PE (${fmtFixed(stock.forwardPe, 1)}) / PEG (${fmtFixed(stock.pegRatio, 2)})</strong> 給予估值分（${dims.fairValue ?? 0}/25）。
           </div>
         `}
+        ${this._renderAiValuationSection('US', stock)}
       </div>
     `;
   }
@@ -2060,6 +2107,7 @@ export class GoodStockUI {
         </div>
         <div class="text-muted" style="font-size:11.5px; margin-top:4px;">${fv.reason}</div>
         ${cycleBanner}
+        ${this._renderAiValuationSection('TW', stock)}
       </div>
     `;
   }
@@ -3203,6 +3251,70 @@ export class GoodStockUI {
         rerender();
       });
     }
+    const buildPromptByKey = (key) => {
+      const [mkt, code] = String(key || '').split(':');
+      if (mkt === 'US') {
+        const st = UsGoodStockCore.findStockInUniverse(code);
+        return st ? buildUsAiValuationPrompt(st, this.usFvOverrides[st.code] || {}) : '';
+      }
+      const st = GoodStockCore.getEnrichedUniverse(store?.getState ? store.getState() : {}).find((u) => String(u.code) === String(code));
+      return st ? GoodStockCore.buildTwAiValuationPrompt(st) : '';
+    };
+    container.querySelectorAll('[data-ai-copy-prompt]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.getAttribute('data-ai-copy-prompt');
+        const prompt = buildPromptByKey(key);
+        if (!prompt) return;
+        try {
+          if (navigator?.clipboard?.writeText) {
+            await navigator.clipboard.writeText(prompt);
+            if (showToast) showToast('✅ 已複製 AI 深度估值 Prompt，可直接貼到 Google AI Pro！');
+          } else if (showToast) {
+            showToast('⚠️ 瀏覽器不支援自動複製，請改用 HTTPS 環境');
+          }
+        } catch (err) {
+          if (showToast) showToast(`⚠️ 複製失敗：${err.message || err}`, 'error');
+        }
+      });
+    });
+    container.querySelectorAll('[data-ai-run-val]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const key = btn.getAttribute('data-ai-run-val');
+        const [market, code] = String(key || '').split(':');
+        const prompt = buildPromptByKey(key);
+        if (!prompt) return;
+        this.aiValLoadingKey = key;
+        rerender();
+        try {
+          const data = await GasApiClient.analyzeStockValuation({ market, code, prompt });
+          this.aiValCache[key] = data;
+          if (showToast) {
+            showToast(data.configured === false
+              ? 'ℹ️ 尚未設定 GEMINI_API_KEY，已顯示設定說明（可直接改用一鍵複製 Prompt）'
+              : `✅ AI 估值診斷完成 (${data.model || 'Gemini'})`);
+          }
+        } catch (err) {
+          if (showToast) showToast(`⚠️ AI 診斷失敗：${err.message || err}`, 'error');
+        } finally {
+          this.aiValLoadingKey = null;
+          rerender();
+        }
+      });
+    });
+    container.querySelectorAll('[data-ai-apply-us]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const code = btn.getAttribute('data-ai-apply-us');
+        const aiRes = this.aiValCache[`US:${code}`];
+        if (!code || !aiRes) return;
+        const next = { ...(this.usFvOverrides[code] || {}) };
+        if (aiRes.moat && MOAT_META[aiRes.moat]) next.moat = aiRes.moat;
+        if (isFiniteNum(aiRes.suggestedGrowthPct)) next.growthRatePct = Number(aiRes.suggestedGrowthPct);
+        if (isFiniteNum(aiRes.suggestedWaccPct)) next.discountRatePct = Number(aiRes.suggestedWaccPct);
+        this.usFvOverrides[code] = next;
+        if (showToast) showToast(`✨ 已套用 AI 建議參數重算 ${code} 公允價`);
+        rerender();
+      });
+    });
     const usRedCheck = container.querySelector('#us-sop-exclude-red');
     if (usRedCheck) {
       usRedCheck.addEventListener('change', (e) => {

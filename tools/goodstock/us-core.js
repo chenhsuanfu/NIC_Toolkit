@@ -37,9 +37,9 @@ export const HEALTH_META = {
 };
 
 export const MOAT_META = {
-  WIDE: { key: 'WIDE', label: '🏰 寬護城河', short: '寬', fadeYears: 10, baseWaccPct: 8.5, desc: '高 ROIC + 青燈體質，競爭優勢可維持 10 年以上衰退期' },
-  NARROW: { key: 'NARROW', label: '🛡️ 窄護城河', short: '窄', fadeYears: 5, baseWaccPct: 9.5, desc: '穩健獲利與資本回報，具備 5 年競爭優勢衰退期' },
-  NONE: { key: 'NONE', label: '🧱 無護城河', short: '無', fadeYears: 2, baseWaccPct: 10.5, desc: '競爭門檻較低或體質偏弱，僅給予 2 年衰退過渡期' }
+  WIDE: { key: 'WIDE', label: '🏰 寬護城河', short: '寬', fadeYears: 12, baseWaccPct: 8.0, desc: '高 ROIC + 青燈體質，競爭優勢可維持 12 年衰退期 (WACC 8.0%)' },
+  NARROW: { key: 'NARROW', label: '🛡️ 窄護城河', short: '窄', fadeYears: 7, baseWaccPct: 9.0, desc: '穩健獲利與資本回報，具備 7 年競爭優勢衰退期 (WACC 9.0%)' },
+  NONE: { key: 'NONE', label: '🧱 無護城河', short: '無', fadeYears: 3, baseWaccPct: 10.5, desc: '競爭門檻較低或體質偏弱，僅給予 3 年衰退過渡期 (WACC 10.5%)' }
 };
 
 export const STAR_META = {
@@ -97,6 +97,10 @@ export function estimateMorningstarFairValue(stock, overrides = {}) {
   const price = toNum(stock?.price);
   const mcapB = toNum(stock?.marketCapB);
   const fcfB = toNum(stock?.freeCashflowB);
+  const fcfMarginPct = toNum(stock?.fcfMarginPct);
+  const fwdPe = toNum(stock?.forwardPe);
+  const trailingPe = toNum(stock?.trailingPe);
+  const roePct = toNum(stock?.roePct);
   const d2e = toNum(stock?.debtToEquity);
 
   // Leverage risk premium (+0.5% if D/E > 1.5, +1.0% if D/E > 2.5)
@@ -139,34 +143,76 @@ export function estimateMorningstarFairValue(stock, overrides = {}) {
     growthCapped: rawGrowthPct > 25.0 && overrides.growthRatePct === undefined,
     discountRatePct: Math.round(waccPct * 10) / 10,
     defaultWaccPct,
-    terminalGrowthPct: Math.round(terminalGrowthPct * 10) / 10
+    terminalGrowthPct: Math.round(terminalGrowthPct * 10) / 10,
+    normalizedFcfUsed: false
   };
 
-  if (isFinancialStock(stock)) {
+  const buildResult = (fairValueRaw, method, modelLabel, reason, extra = {}) => {
+    if (!Number.isFinite(fairValueRaw) || fairValueRaw <= 0 || price === null || price <= 0) {
+      return {
+        applicable: false,
+        method: 'NOT_APPLICABLE',
+        modelLabel: '不適用估值',
+        reason: '缺少有效股價、自由現金流或前瞻獲利資料',
+        fairValue: null,
+        priceToFairValue: null,
+        marginOfSafetyPct: null,
+        upsidePct: null,
+        stars: null,
+        starMeta: null,
+        moat,
+        fcfPerShare: null,
+        assumptions: baseAssumptions
+      };
+    }
+    const fairValue = Math.round(fairValueRaw * 100) / 100;
+    const priceToFairValue = Math.round((price / fairValue) * 100) / 100;
+    const marginOfSafetyPct = Math.round(((fairValue - price) / fairValue) * 1000) / 10;
+    const upsidePct = Math.round(((fairValue - price) / price) * 1000) / 10;
+    const stars = priceToFairValue <= 0.80 ? 5
+      : priceToFairValue <= 0.95 ? 4
+        : priceToFairValue <= 1.15 ? 3
+          : priceToFairValue <= 1.35 ? 2
+            : 1;
     return {
-      applicable: false,
-      method: 'PE_FALLBACK',
-      reason: '金融/保險業自由現金流受存放款影響，不適用 FCF 折現（改以 PE/PEG 輔助）',
-      fairValue: null,
-      priceToFairValue: null,
-      marginOfSafetyPct: null,
-      upsidePct: null,
-      stars: null,
-      starMeta: null,
-      moat,
-      fcfPerShare: null,
-      assumptions: baseAssumptions
-    };
-  }
-
-  if (price === null || price <= 0 || mcapB === null || mcapB <= 0 || fcfB === null || fcfB <= 0) {
-    const reason = fcfB !== null && fcfB <= 0
-      ? `最新自由現金流為負 (${fcfB.toFixed(2)}B)，不適用 DCF（改以 PE/PEG 輔助）`
-      : '缺少自由現金流或市值資料，不適用 DCF（改以 PE/PEG 輔助）';
-    return {
-      applicable: false,
-      method: 'PE_FALLBACK',
+      applicable: true,
+      method,
+      modelLabel,
       reason,
+      fairValue,
+      priceToFairValue,
+      marginOfSafetyPct,
+      upsidePct,
+      stars,
+      starMeta: STAR_META[stars],
+      moat,
+      fcfPerShare: extra.fcfPerShare ?? null,
+      pvBreakdown: extra.pvBreakdown ?? null,
+      assumptions: baseAssumptions
+    };
+  };
+
+  // 1. Financials / Insurance -> ROE-adjusted Forward PE fallback (never uses FCF DCF)
+  if (isFinancialStock(stock)) {
+    const refPe = (fwdPe !== null && fwdPe > 0) ? fwdPe : ((trailingPe !== null && trailingPe > 0) ? trailingPe : null);
+    if (price !== null && price > 0 && refPe !== null) {
+      const refEps = price / refPe;
+      const finFairPe = (roePct !== null && roePct >= 16) ? 14.5
+        : (roePct !== null && roePct >= 12) ? 12.5
+          : (roePct !== null && roePct >= 8) ? 11.0
+            : 10.0;
+      return buildResult(
+        refEps * finFairPe,
+        'FINANCIAL_PE',
+        '金融 Forward PE 估值',
+        `金融/保險業不適用 FCF 折現，改依 ROE (${roePct !== null ? `${roePct.toFixed(1)}%` : '—'}) 給予約 ${finFairPe}x 合理本益比`
+      );
+    }
+    return {
+      applicable: false,
+      method: 'PE_FALLBACK',
+      modelLabel: '不適用 DCF',
+      reason: '金融/保險業不適用 FCF 折現且缺少有效 Forward PE',
       fairValue: null,
       priceToFairValue: null,
       marginOfSafetyPct: null,
@@ -179,80 +225,159 @@ export function estimateMorningstarFairValue(stock, overrides = {}) {
     };
   }
 
-  const sharesB = mcapB / price;
-  const fcf0 = fcfB / sharesB; // Free Cash Flow per share (USD)
-  const r = Math.max(waccPct / 100, (terminalGrowthPct / 100) + 0.02);
-  const g1 = growthRatePct / 100;
-  const gTerm = terminalGrowthPct / 100;
+  // 2. Non-financials: Normalize FCF if single-year AI/CapEx surge depressed TTM FCF
+  let effectiveFcfB = fcfB;
+  const histPosFcfMargins = Array.isArray(fh.yearlyHistory)
+    ? fh.yearlyHistory.map((y) => toNum(y?.fcfMarginPct)).filter((v) => v !== null && v > 0)
+    : [];
+  const histAvgFcfMargin = histPosFcfMargins.length
+    ? (histPosFcfMargins.reduce((a, b) => a + b, 0) / histPosFcfMargins.length)
+    : null;
+  const impliedTtmRevB = (fcfB !== null && fcfMarginPct !== null && Math.abs(fcfMarginPct) >= 0.1)
+    ? Math.abs(fcfB / (fcfMarginPct / 100))
+    : null;
 
-  let pvStage1 = 0;
-  let fcf = fcf0;
-  for (let t = 1; t <= stage1Years; t += 1) {
-    fcf *= (1 + g1);
-    pvStage1 += fcf / Math.pow(1 + r, t);
+  if (histAvgFcfMargin !== null && impliedTtmRevB !== null && impliedTtmRevB > 0) {
+    const normalizedFcfB = impliedTtmRevB * (histAvgFcfMargin / 100);
+    if (fcfB === null || fcfB <= 0) {
+      effectiveFcfB = normalizedFcfB;
+      baseAssumptions.normalizedFcfUsed = true;
+    } else if (fcfMarginPct !== null && fcfMarginPct < histAvgFcfMargin * 0.5) {
+      // Depressed TTM FCF due to CapEx cycle -> smooth 70% normalized + 30% TTM
+      effectiveFcfB = normalizedFcfB * 0.7 + fcfB * 0.3;
+      baseAssumptions.normalizedFcfUsed = true;
+    }
   }
 
-  let pvStage2 = 0;
-  for (let k = 1; k <= fadeYears; k += 1) {
-    const t = stage1Years + k;
-    const gFade = g1 - ((g1 - gTerm) * (k / (fadeYears + 1)));
-    fcf *= (1 + gFade);
-    pvStage2 += fcf / Math.pow(1 + r, t);
+  // Compute 3-Stage DCF fair value (when effectiveFcfB > 0)
+  let dcfFairValue = null;
+  let fcfPerShare = null;
+  let pvBreakdown = null;
+  if (price !== null && price > 0 && mcapB !== null && mcapB > 0 && effectiveFcfB !== null && effectiveFcfB > 0) {
+    const sharesB = mcapB / price;
+    const fcf0 = effectiveFcfB / sharesB;
+    const r = Math.max(waccPct / 100, (terminalGrowthPct / 100) + 0.02);
+    const g1 = growthRatePct / 100;
+    const gTerm = terminalGrowthPct / 100;
+
+    let pvStage1 = 0;
+    let fcf = fcf0;
+    for (let t = 1; t <= stage1Years; t += 1) {
+      fcf *= (1 + g1);
+      pvStage1 += fcf / Math.pow(1 + r, t);
+    }
+    let pvStage2 = 0;
+    for (let k = 1; k <= fadeYears; k += 1) {
+      const t = stage1Years + k;
+      const gFade = g1 - ((g1 - gTerm) * (k / (fadeYears + 1)));
+      fcf *= (1 + gFade);
+      pvStage2 += fcf / Math.pow(1 + r, t);
+    }
+    const totalExplicitYears = stage1Years + fadeYears;
+    const terminalValue = (fcf * (1 + gTerm)) / (r - gTerm);
+    const pvTerminal = terminalValue / Math.pow(1 + r, totalExplicitYears);
+    const rawDcf = pvStage1 + pvStage2 + pvTerminal;
+
+    if (Number.isFinite(rawDcf) && rawDcf > 0) {
+      dcfFairValue = rawDcf;
+      fcfPerShare = Math.round(fcf0 * 100) / 100;
+      pvBreakdown = {
+        stage1Pct: Math.round((pvStage1 / rawDcf) * 100),
+        stage2Pct: Math.round((pvStage2 / rawDcf) * 100),
+        terminalPct: Math.round((pvTerminal / rawDcf) * 100)
+      };
+    }
   }
 
-  const totalExplicitYears = stage1Years + fadeYears;
-  const terminalValue = (fcf * (1 + gTerm)) / (r - gTerm);
-  const pvTerminal = terminalValue / Math.pow(1 + r, totalExplicitYears);
+  // Compute Forward PE anchor for Morningstar-style hybrid calibration & fallback
+  const fwdEps = (price !== null && price > 0 && fwdPe !== null && fwdPe > 0) ? (price / fwdPe) : null;
+  const moatPeBonus = moat.key === 'WIDE' ? 4.0 : moat.key === 'NARROW' ? 1.5 : 0;
+  const fairFwdPe = clamp(14 + Math.max(0, growthRatePct) * 0.65 + moatPeBonus, 12, 32);
+  const fwdPeFairValue = fwdEps !== null ? (fwdEps * fairFwdPe) : null;
 
-  const fairValueRaw = pvStage1 + pvStage2 + pvTerminal;
-  if (!Number.isFinite(fairValueRaw) || fairValueRaw <= 0) {
-    return {
-      applicable: false,
-      method: 'PE_FALLBACK',
-      reason: '折現參數導致公允價無效，改以 PE/PEG 輔助',
-      fairValue: null,
-      priceToFairValue: null,
-      marginOfSafetyPct: null,
-      upsidePct: null,
-      stars: null,
-      starMeta: null,
-      moat,
-      fcfPerShare: Math.round(fcf0 * 100) / 100,
-      assumptions: baseAssumptions
-    };
+  if (dcfFairValue !== null && fwdPeFairValue !== null) {
+    const hybridFv = dcfFairValue * 0.65 + fwdPeFairValue * 0.35;
+    const label = baseAssumptions.normalizedFcfUsed ? '正規化FCF+PE混合' : 'DCF+FwdPE 混合';
+    const normNote = baseAssumptions.normalizedFcfUsed ? '（已平滑單年資本支出波動）' : '';
+    return buildResult(
+      hybridFv,
+      'DCF_HYBRID',
+      label,
+      `${moat.label} · 3-Stage DCF (65%, 成長 ${baseAssumptions.growthRatePct}% / WACC ${baseAssumptions.discountRatePct}%) ＋ 合理 Fwd PE ${fairFwdPe.toFixed(1)}x (35%)${normNote}`,
+      { fcfPerShare, pvBreakdown }
+    );
+  }
+  if (dcfFairValue !== null) {
+    return buildResult(
+      dcfFairValue,
+      'DCF_3STAGE',
+      baseAssumptions.normalizedFcfUsed ? '正規化 3-Stage DCF' : '3-Stage DCF',
+      `${moat.label} · 5年成長 ${baseAssumptions.growthRatePct}% → ${fadeYears}年衰退 → 永續 ${baseAssumptions.terminalGrowthPct}% (WACC ${baseAssumptions.discountRatePct}%)`,
+      { fcfPerShare, pvBreakdown }
+    );
+  }
+  if (fwdPeFairValue !== null) {
+    return buildResult(
+      fwdPeFairValue,
+      'FWD_PE_FALLBACK',
+      'Forward PE 備援',
+      `缺乏正自由現金流，自動改以成長合理 Fwd PE ${fairFwdPe.toFixed(1)}x × 預估 EPS $${fwdEps.toFixed(2)} 推算公允價`
+    );
   }
 
-  const fairValue = Math.round(fairValueRaw * 100) / 100;
-  const priceToFairValue = Math.round((price / fairValue) * 100) / 100;
-  const marginOfSafetyPct = Math.round(((fairValue - price) / fairValue) * 1000) / 10;
-  const upsidePct = Math.round(((fairValue - price) / price) * 1000) / 10;
-
-  const stars = priceToFairValue <= 0.80 ? 5
-    : priceToFairValue <= 0.95 ? 4
-      : priceToFairValue <= 1.15 ? 3
-        : priceToFairValue <= 1.35 ? 2
-          : 1;
-  const starMeta = STAR_META[stars];
-
+  const reason = fcfB !== null && fcfB <= 0
+    ? `最新自由現金流為負 (${fcfB.toFixed(2)}B) 且缺少有效 Forward PE，暫不適用估值`
+    : '缺少自由現金流與 Forward PE 資料，暫不適用估值';
   return {
-    applicable: true,
-    method: 'DCF_3STAGE',
-    reason: `${moat.label} · 5年成長 ${baseAssumptions.growthRatePct}% → ${fadeYears}年衰退 → 永續 ${baseAssumptions.terminalGrowthPct}% (WACC ${baseAssumptions.discountRatePct}%)`,
-    fairValue,
-    priceToFairValue,
-    marginOfSafetyPct,
-    upsidePct,
-    stars,
-    starMeta,
+    applicable: false,
+    method: 'PE_FALLBACK',
+    modelLabel: '不適用估值',
+    reason,
+    fairValue: null,
+    priceToFairValue: null,
+    marginOfSafetyPct: null,
+    upsidePct: null,
+    stars: null,
+    starMeta: null,
     moat,
-    fcfPerShare: Math.round(fcf0 * 100) / 100,
-    pvBreakdown: {
-      stage1Pct: Math.round((pvStage1 / fairValueRaw) * 100),
-      stage2Pct: Math.round((pvStage2 / fairValueRaw) * 100),
-      terminalPct: Math.round((pvTerminal / fairValueRaw) * 100)
-    },
+    fcfPerShare: null,
     assumptions: baseAssumptions
   };
+}
+
+/**
+ * Build a structured Traditional Chinese prompt for Google AI Pro / Gemini API valuation calibration.
+ */
+export function buildUsAiValuationPrompt(stock, overrides = {}) {
+  const fv = estimateMorningstarFairValue(stock, overrides);
+  const fh = stock?.finHealth || {};
+  const a = fv.assumptions || {};
+  const histLines = (fh.yearlyHistory || []).map((y) =>
+    `- FY${y.fy}: 五維 ${y.avgScore ?? '—'}/5 (${y.healthColor}), 營收YoY ${y.revYoYPct ?? '—'}%, 營益率 ${y.opMarginPct ?? '—'}%, FCF率 ${y.fcfMarginPct ?? '—'}%, ROIC ${y.roicPct ?? '—'}%`
+  ).join('\n') || '- 無 4 年年報歷史';
+
+  return [
+    `你是一位遵循 Morningstar（晨星）估值架構的資深美股分析師，請針對以下美股進行「護城河與公允價值深度校準」：`,
+    ``,
+    `【標的資訊】`,
+    `- 代號與名稱：${stock.code} (${stock.name || ''})`,
+    `- 產業：${stock.sector || '—'} / ${stock.industry || '—'}`,
+    `- 現價：$${stock.price ?? '—'} ｜ 市值：$${stock.marketCapB ?? '—'}B`,
+    `- Fwd PE：${stock.forwardPe ?? '—'} ｜ PEG：${stock.pegRatio ?? '—'} ｜ 營收成長：${stock.revenueGrowthPct ?? '—'}% ｜ ROIC：${fh.roicPct ?? '—'}% ｜ D/E：${stock.debtToEquity ?? '—'}`,
+    ``,
+    `【近 4 年財報體質】`,
+    histLines,
+    ``,
+    `【系統量化初估】`,
+    `- 模型：${fv.modelLabel || fv.method} ｜ 預估公允價：${fv.applicable ? `$${fv.fairValue} (${fv.stars}★, 安全邊際 ${fv.marginOfSafetyPct}%)` : '不適用'}`,
+    `- 預設假設：護城河 ${a.moat || '—'}、前5年成長率 ${a.growthRatePct ?? '—'}%、WACC ${a.discountRatePct ?? '—'}%、衰退期 ${a.fadeYears ?? '—'}年`,
+    ``,
+    `請用繁體中文簡潔回答：`,
+    `1. 護城河等級判定（WIDE / NARROW / NONE）與核心護城河來源。`,
+    `2. 依產業週期與最新商業模式，建議校準的「前 5 年 FCF 年成長率 (%)」與「折現率 WACC (%)」，並說明與系統預設值的差異。`,
+    `3. 預估合理公允價值區間（美元），以及與目前現價相比是否具備進場安全邊際。`,
+    `4. 未來 12 個月最重要的 2 個上行催化劑與 2 個最大風險（含資本支出或估值泡沫風險）。`
+  ].join('\n');
 }
 
 export const US_SOP_STYLES = {
