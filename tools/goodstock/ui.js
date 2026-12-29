@@ -256,7 +256,17 @@ export class GoodStockUI {
   }
 
   openStockInfo(rawCode, subView = 'all') {
-    const clean = String(rawCode || '2330').replace(/\.TW$/i, '').trim();
+    const raw = String(rawCode || '2330').trim();
+    const isTw = /\.TW[O]?$/i.test(raw) || /^\d+[A-Za-z]?$/.test(raw);
+    if (!isTw && /^[A-Za-z][A-Za-z0-9.\-]*$/.test(raw)) {
+      const sym = raw.toUpperCase().replace(/\./g, '-');
+      this.mainTab = 'screener';
+      this.screenerMode = 'us_sop';
+      this.usSopInspectCode = sym;
+      this.usDetailTab = 'fairvalue';
+      return;
+    }
+    const clean = raw.replace(/\.TW[O]?$/i, '').trim();
     this.selectedCode = clean || '2330';
     this.mainTab = 'stock_info';
     this.infoSection = subView || 'all';

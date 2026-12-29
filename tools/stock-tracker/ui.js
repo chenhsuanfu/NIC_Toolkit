@@ -662,6 +662,7 @@ export class StockTrackerUI {
               ${this._sortTh('holdings', 'pnl', '未實現 (TWD)', 'desc', 'right')}
               ${this._sortTh('holdings', 'roi', '報酬率', 'desc', 'right')}
               <th>券商</th>
+              <th style="text-align:right;">評分</th>
             </tr>
           </thead>
           <tbody>
@@ -701,6 +702,9 @@ export class StockTrackerUI {
                   <td class="font-mono mask-amount ${cls}" style="text-align:right; font-weight:700;">${sign}$${fmtInt(pnl)}</td>
                   <td style="text-align:right;"><span class="pill ${pnl >= 0 ? 'pill-emerald' : 'pill-rose'}">${pnl >= 0 ? '▲ ' : '▼ '}${fmtPct(roi)}</span></td>
                   <td class="text-muted">${r['券商分佈'] || '-'}</td>
+                  <td style="text-align:right; white-space:nowrap;">
+                    <button type="button" class="btn btn-ghost btn-sm" data-open-gs="${sym}" style="padding:2px 7px; font-size:11px;">📊 好股價</button>
+                  </td>
                 </tr>
               `;
             }).join('')}
@@ -736,8 +740,9 @@ export class StockTrackerUI {
                   <div><span class="text-muted">均價：</span><span class="font-mono">${fmtDec(r['平均成本(原幣)'])}</span></div>
                   <div><span class="text-muted">股數：</span><span class="font-mono">${fmtDec(r['剩餘股數'], 0)}</span></div>
                   <div><span class="text-muted">券商：</span><span>${r['券商分佈'] || '-'}</span></div>
-                  <div style="grid-column: span 2; margin-top:4px;">
-                    <button type="button" class="btn btn-ghost btn-sm" data-click-symbol="${sym}" style="width:100%;">查看分批庫存 / 出場 ▸</button>
+                  <div style="grid-column: span 2; margin-top:4px; display:flex; gap:6px;">
+                    <button type="button" class="btn btn-ghost btn-sm" data-click-symbol="${sym}" style="flex:1;">查看分批庫存 ▸</button>
+                    <button type="button" class="btn btn-primary btn-sm" data-open-gs="${sym}" style="flex:1;">📊 好股價評分</button>
                   </div>
                 </div>
               </details>
@@ -1252,6 +1257,14 @@ export class StockTrackerUI {
       });
     });
 
+    container.querySelectorAll('#holdings-list-container [data-open-gs]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sym = btn.getAttribute('data-open-gs');
+        if (sym && window.NIC_OpenGoodStock) window.NIC_OpenGoodStock(sym, 'all');
+      });
+    });
+
     container.querySelectorAll('#holdings-list-container [data-click-symbol]').forEach((tr) => {
       tr.addEventListener('click', () => {
         const sym = tr.getAttribute('data-click-symbol');
@@ -1664,6 +1677,14 @@ export class StockTrackerUI {
           e.preventDefault();
           saveInlineWatchlist(inp.getAttribute('data-wl-fair-input'), inp.getAttribute('data-wl-market') || 'US', inp.value);
         }
+      });
+    });
+
+    container.querySelectorAll('[data-open-gs]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sym = btn.getAttribute('data-open-gs');
+        if (sym && window.NIC_OpenGoodStock) window.NIC_OpenGoodStock(sym, 'all');
       });
     });
 

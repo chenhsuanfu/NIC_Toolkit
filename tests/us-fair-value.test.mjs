@@ -262,6 +262,18 @@ test('Batch evaluation on real 503-stock us-universe-index.json runs fast with z
     assert.ok(container.innerHTML.includes('id="btn-us-fv-save"'));
     assert.ok(container.innerHTML.includes('data-ai-copy-prompt="US:AAPL"'));
     assert.ok(container.innerHTML.includes('data-ai-run-val="US:AAPL"'));
+
+    // openStockInfo routes US tickers to US SOP modal and TW tickers to TW stock_info
+    const routeUi = new GoodStockUI();
+    routeUi.openStockInfo('NVDA');
+    assert.equal(routeUi.mainTab, 'screener');
+    assert.equal(routeUi.screenerMode, 'us_sop');
+    assert.equal(routeUi.usSopInspectCode, 'NVDA');
+    assert.equal(routeUi.usDetailTab, 'fairvalue');
+
+    routeUi.openStockInfo('2330.TW');
+    assert.equal(routeUi.mainTab, 'stock_info');
+    assert.equal(routeUi.selectedCode, '2330');
   } finally {
     UsGoodStockCore.clearUniverseIndex();
   }
