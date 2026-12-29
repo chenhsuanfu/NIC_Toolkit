@@ -1342,10 +1342,21 @@ export const GoodStockCore = {
       usedFairPe = fairPe;
       const peValue = (ttmEps && ttmEps > 0) ? (ttmEps * fairPe) : null;
       const dcfValue = runTwDcf(fcfPerShare, growthRatePct, waccPct, fadeYears);
-      if (peValue && dcfValue) {
+      const pbAnchor = (customFairPb && bvps) ? (bvps * customFairPb) : null;
+      if (pbAnchor) usedFairPb = customFairPb;
+
+      if (peValue && dcfValue && pbAnchor) {
+        fairValueRaw = peValue * 0.50 + pbAnchor * 0.20 + dcfValue * 0.30;
+        modelType = '科技PE+PB+平滑DCF';
+        reason = `合理 PE ${fairPe.toFixed(1)}x (50%) ＋ 合理 PB ${customFairPb.toFixed(2)}x (20%) ＋ 2年平滑 DCF (30%, WACC ${waccPct}%)`;
+      } else if (peValue && dcfValue) {
         fairValueRaw = peValue * 0.70 + dcfValue * 0.30;
         modelType = '科技成長PE+平滑DCF';
         reason = `成長合理 PE ${fairPe.toFixed(1)}x (70%) ＋ 2年平滑 DCF (30%, WACC ${waccPct}%)`;
+      } else if (peValue && pbAnchor) {
+        fairValueRaw = peValue * 0.70 + pbAnchor * 0.30;
+        modelType = '科技PE+PB (擴廠保護)';
+        reason = `合理 PE ${fairPe.toFixed(1)}x (70%) ＋ 合理 PB ${customFairPb.toFixed(2)}x (30%)`;
       } else if (peValue) {
         fairValueRaw = peValue;
         modelType = '科技成長合理PE (擴廠保護)';
@@ -1354,6 +1365,10 @@ export const GoodStockCore = {
         fairValueRaw = dcfValue;
         modelType = '2年平滑 DCF';
         reason = `依 2 年平滑自由現金流折現 (成長 ${growthRatePct}% / WACC ${waccPct}%)`;
+      } else if (pbAnchor) {
+        fairValueRaw = pbAnchor;
+        modelType = '自訂 PB 估值';
+        reason = `依自訂合理 PB ${customFairPb.toFixed(2)}x × 淨值 ${bvps.toFixed(1)} 元`;
       }
     } else {
       // CASH_COW
@@ -1363,7 +1378,14 @@ export const GoodStockCore = {
       const peValue = (ttmEps && ttmEps > 0) ? (ttmEps * steadyPe) : null;
       const anchorVal = (peValue && yieldValue) ? (peValue * 0.65 + yieldValue * 0.35) : (peValue || yieldValue);
       const dcfValue = runTwDcf(fcfPerShare, growthRatePct, waccPct, fadeYears);
-      if (dcfValue && anchorVal) {
+      const pbAnchor = (customFairPb && bvps) ? (bvps * customFairPb) : null;
+      if (pbAnchor) usedFairPb = customFairPb;
+
+      if (dcfValue && anchorVal && pbAnchor) {
+        fairValueRaw = dcfValue * 0.50 + anchorVal * 0.30 + pbAnchor * 0.20;
+        modelType = '穩健DCF+PE+PB混合';
+        reason = `2年平滑 DCF (50%) ＋ 合理 PE ${steadyPe.toFixed(1)}x (30%) ＋ 合理 PB ${customFairPb.toFixed(2)}x (20%)`;
+      } else if (dcfValue && anchorVal) {
         fairValueRaw = dcfValue * 0.60 + anchorVal * 0.40;
         modelType = '穩健DCF+PE混合';
         reason = `2年平滑 3-Stage DCF (60%) ＋ 合理 PE ${steadyPe.toFixed(1)}x / 殖利率 (40%)`;
@@ -1371,10 +1393,18 @@ export const GoodStockCore = {
         fairValueRaw = dcfValue;
         modelType = '2年平滑 DCF';
         reason = `依 2 年平滑自由現金流折現 (成長 ${growthRatePct}% / WACC ${waccPct}%)`;
+      } else if (anchorVal && pbAnchor) {
+        fairValueRaw = anchorVal * 0.70 + pbAnchor * 0.30;
+        modelType = '穩健PE+PB估值';
+        reason = `合理 PE ${steadyPe.toFixed(1)}x (70%) ＋ 合理 PB ${customFairPb.toFixed(2)}x (30%)`;
       } else if (anchorVal) {
         fairValueRaw = anchorVal;
         modelType = '穩健PE/殖利率估值';
         reason = `合理 PE ${steadyPe.toFixed(1)}x 與殖利率支撐推估`;
+      } else if (pbAnchor) {
+        fairValueRaw = pbAnchor;
+        modelType = '自訂 PB 估值';
+        reason = `依自訂合理 PB ${customFairPb.toFixed(2)}x × 淨值 ${bvps.toFixed(1)} 元`;
       }
     }
 
@@ -1460,7 +1490,11 @@ export const GoodStockCore = {
       ``,
       `請用繁體中文簡潔回答：`,
       `1. 目前該公司處於產業週期的哪個階段（擴張 / 高峰 / 衰退 / 谷底轉折）？是否可能有資本支出或景氣高點低 PE 陷阱？`,
-      `2. 合理本益比/淨值比區間與預估公允價區間（新台幣），並比較目前股價的安全邊際。`,
+      `2. 請直接提供可作為下期財報長期標準的「4 項建議估值參數（請給單一建議數值，方便直接輸入工具儲存）」：`,
+      `   - 合理 PE (倍)：`,
+      `   - 合理 PB (倍)：`,
+      `   - 前 5 年成長率 (%)：`,
+      `   - 折現率 WACC (%)：`,
       `3. 未來 6~12 個月最關鍵的 2 個上行催化劑與 2 個最大風險。`
     ].filter(Boolean).join('\n');
   },

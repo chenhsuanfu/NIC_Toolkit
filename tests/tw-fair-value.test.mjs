@@ -59,15 +59,18 @@ test('estimateTwFairValue excludes ETFs and routes 4 archetypes cleanly', () => 
     code: '2330',
     industry: '半導體業',
     price: 950,
+    pb: 5.0, // bvps = 190
     quarters: [
       { q: '2025Q4', eps: 11.5, opMargin: 45, fcfM: -50000 },
       { q: '2026Q1', eps: 11.8, opMargin: 46, fcfM: -10000 },
       { q: '2026Q2', eps: 12.2, opMargin: 47, fcfM: -20000 },
       { q: '2026Q3', eps: 12.5, opMargin: 48, fcfM: -30000 }
     ]
-  }, { fairPe: 25 });
+  }, { fairPe: 25, fairPb: 4.0 });
   assert.equal(techCustom.assumptions.fairPe, 25);
-  assert.equal(techCustom.fairValue, 1200);
+  assert.equal(techCustom.assumptions.fairPb, 4.0);
+  // 0.7 * (48*25=1200) + 0.3 * (190*4=760) = 840 + 228 = 1068
+  assert.equal(techCustom.fairValue, 1068);
 
   const bankCustom = GoodStockCore.estimateTwFairValue({
     code: '2884',

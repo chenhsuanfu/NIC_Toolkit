@@ -2222,10 +2222,6 @@ export class GoodStockUI {
       </div>
     ` : '';
 
-    const showPe = fv.archetype !== 'FIN_CONST';
-    const showPb = fv.archetype === 'FIN_CONST' || fv.archetype === 'CYCLICAL';
-    const showDcf = fv.archetype === 'TECH_CAPEX' || fv.archetype === 'CASH_COW';
-
     return `
       <div id="tw-fair-value-card" style="margin-top:10px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
@@ -2252,28 +2248,22 @@ export class GoodStockUI {
               </div>
             </div>
             <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:8px; font-size:11.5px;">
-              ${showPe ? `
-                <label style="display:flex; flex-direction:column; gap:3px;">
-                  <span>合理 PE (倍)</span>
-                  <input type="number" class="form-input font-mono" id="tw-fv-pe" data-tw-fv-code="${stock.code}" inputmode="decimal" min="1" max="80" step="0.5" value="${a.fairPe ?? ''}" />
-                </label>
-              ` : ''}
-              ${showPb ? `
-                <label style="display:flex; flex-direction:column; gap:3px;">
-                  <span>合理 PB (倍)</span>
-                  <input type="number" class="form-input font-mono" id="tw-fv-pb" data-tw-fv-code="${stock.code}" inputmode="decimal" min="0.2" max="15" step="0.05" value="${a.fairPb ?? ''}" />
-                </label>
-              ` : ''}
-              ${showDcf ? `
-                <label style="display:flex; flex-direction:column; gap:3px;">
-                  <span>前 5 年成長率 (%)</span>
-                  <input type="number" class="form-input font-mono" id="tw-fv-growth" data-tw-fv-code="${stock.code}" inputmode="decimal" min="-10" max="25" step="0.5" value="${a.growthRatePct ?? ''}" />
-                </label>
-                <label style="display:flex; flex-direction:column; gap:3px;">
-                  <span>折現率 WACC (%)</span>
-                  <input type="number" class="form-input font-mono" id="tw-fv-wacc" data-tw-fv-code="${stock.code}" inputmode="decimal" min="6.0" max="15.0" step="0.1" value="${a.discountRatePct ?? ''}" />
-                </label>
-              ` : ''}
+              <label style="display:flex; flex-direction:column; gap:3px;">
+                <span>合理 PE (倍)</span>
+                <input type="number" class="form-input font-mono" id="tw-fv-pe" data-tw-fv-code="${stock.code}" inputmode="decimal" min="1" max="80" step="0.5" placeholder="選填" value="${a.fairPe ?? ''}" />
+              </label>
+              <label style="display:flex; flex-direction:column; gap:3px;">
+                <span>合理 PB (倍)</span>
+                <input type="number" class="form-input font-mono" id="tw-fv-pb" data-tw-fv-code="${stock.code}" inputmode="decimal" min="0.2" max="15" step="0.05" placeholder="選填" value="${a.fairPb ?? ''}" />
+              </label>
+              <label style="display:flex; flex-direction:column; gap:3px;">
+                <span>前 5 年成長率 (%)</span>
+                <input type="number" class="form-input font-mono" id="tw-fv-growth" data-tw-fv-code="${stock.code}" inputmode="decimal" min="-10" max="25" step="0.5" placeholder="選填" value="${a.growthRatePct ?? ''}" />
+              </label>
+              <label style="display:flex; flex-direction:column; gap:3px;">
+                <span>折現率 WACC (%)</span>
+                <input type="number" class="form-input font-mono" id="tw-fv-wacc" data-tw-fv-code="${stock.code}" inputmode="decimal" min="6.0" max="15.0" step="0.1" placeholder="選填" value="${a.discountRatePct ?? ''}" />
+              </label>
             </div>
           </div>
         ` : ''}
