@@ -19,8 +19,8 @@ import {
   parseAiAdvisorResponse
 } from '../core/ai-advisor.js';
 import { analyzePortfolioIntel } from '../tools/stock-tracker/portfolio-intel.js';
-import { summarizeDualEngineUniverse } from '../tools/goodstock/dual-engine.js';
-import { DEFAULT_PARAMS, parseCsvText, runQuantEngine, buildLatestSummary } from '../tools/twse-radar/core.js';
+import { summarizeDualEngineUniverse, buildDualEngineDiagnostics } from '../tools/goodstock/dual-engine.js';
+import { DEFAULT_PARAMS, parseCsvText, runQuantEngine, buildLatestSummary, buildRadarKpiSummary, buildScoreBreakdown } from '../tools/twse-radar/core.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -126,8 +126,16 @@ function main() {
     let goodstockMetrics = null;
     if (opts.scope === 'goodstock') {
       goodstockMetrics = {
-        twMarket: { universeCount: twStocks.length, dualEngine: summarizeDualEngineUniverse(twStocks, { market: 'TW' }) },
-        usMarket: { universeCount: usStocks.length, dualEngine: summarizeDualEngineUniverse(usStocks, { market: 'US' }) }
+        twMarket: {
+          universeCount: twStocks.length,
+          dualEngine: summarizeDualEngineUniverse(twStocks, { market: 'TW' }),
+          diagnostics: buildDualEngineDiagnostics(twStocks, { market: 'TW' })
+        },
+        usMarket: {
+          universeCount: usStocks.length,
+          dualEngine: summarizeDualEngineUniverse(usStocks, { market: 'US' }),
+          diagnostics: buildDualEngineDiagnostics(usStocks, { market: 'US' })
+        }
       };
     }
     let radarMetrics = null;
@@ -143,7 +151,8 @@ function main() {
             asOfDate: latestSummary?.date || null,
             sampleDays: rawData.length,
             latestDirective: { score: latestSummary?.score, level: latestSummary?.level, targetPosPct: latestSummary?.targetPos },
-            backtestKpi: res.kpi || null,
+            scoreBreakdown: buildScoreBreakdown(rawData, res, DEFAULT_PARAMS),
+            backtestKpi: buildRadarKpiSummary(res),
             activeParams: DEFAULT_PARAMS
           };
         }

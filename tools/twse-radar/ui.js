@@ -5,6 +5,9 @@ import {
   BOOL_PARAM_KEYS,
   runQuantEngine,
   buildLatestSummary,
+  buildRadarKpiSummary,
+  buildScoreBreakdown,
+  runSensitivityHeatmap,
   parseCsvText,
   formatDate
 } from './core.js';
@@ -56,6 +59,7 @@ export class TwseRadarUI {
     this.refreshStatus = '';
     this.whatIfResult = null;
     this.gridScanResult = null;
+    this.heatmapResult = null;
     this.selectedFactorKey = null;
     this._csvLoadedAttempted = false;
     this.aiAdvisorState = { scope: 'radar', open: true, maskAmounts: true, draft: '', error: '', activeReport: null };
@@ -487,6 +491,28 @@ export class TwseRadarUI {
           </button>
         </div>
       </div>
+
+      ${(() => {
+        const sb = buildScoreBreakdown(rawData, res, params);
+        if (!sb) return '';
+        return `
+          <div class="card" style="margin-bottom:12px; padding:10px 14px;">
+            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+              <strong style="font-size:12.5px;">🧮 今日風險總分拆解 (${sb.finalScore} / 100 分)</strong>
+              <span class="text-muted font-mono" style="font-size:11.5px;">
+                黃燈 ≥ ${sb.yellowTrigger} ｜ 紅燈 ≥ ${sb.redTrigger}${sb.usBullAdjustment < 0 ? ` ｜ 🛡️ 美股強勢減壓 ${sb.usBullAdjustment} 分` : ''}
+              </span>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:6px;">
+              ${sb.factors.map((f) => `
+                <span class="pill ${!f.active ? '' : (f.triggered ? 'pill-rose' : 'pill-emerald')} font-mono" style="font-size:11px;">
+                  ${escapeHtml(f.label)}：<strong>${f.triggered ? `+${f.pts}` : '0'}</strong> / ${f.maxPts}分
+                </span>
+              `).join('')}
+            </div>
+          </div>
+        `;
+      })()}
 
       <div class="radar-factors-grid">
         ${factors.map((f) => {
@@ -969,6 +995,71 @@ export class TwseRadarUI {
           </table>
         </div>
       </div>
+
+      <!-- 5x5 Parameter Sensitivity Heatmap (Walk-Forward OOS) -->
+      <div class="card" style="margin-top:14px;">
+        <div class="card-header" style="flex-wrap:wrap; gap:8px;">
+          <div>
+            <div class="card-title">🔥 參數敏感度熱力圖（yellowScore × maLen · 25 組樣本外 OOS 驗證）</div>
+            <div class="text-muted" style="font-size:12px; margin-top:2px;">
+              檢驗鄰近參數區間是否維持穩定表現（穩健高原 vs 過擬合孤島），避免針對歷史資料過度擬合。
+            </div>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-radar-run-heatmap">
+            ${this.heatmapResult ? '🔄 重算 25 組熱力圖' : '🔥 產出敏感度熱力圖'}
+          </button>
+        </div>
+        ${this.heatmapResult ? this._renderSensitivityHeatmap(this.heatmapResult) : `
+          <div class="text-muted" style="font-size:12.5px; padding:12px 4px;">
+            點擊上方按鈕即時掃描現行參數鄰近 25 組（5×5）的樣本外勝率、崩盤捕捉率與策略報酬。
+          </div>
+        `}
+      </div>
+    `;
+  }
+
+  _renderSensitivityHeatmap(hm) {
+    const cellMap = new Map(hm.cells.map((c) => [`${c.yellowScore}:${c.maLen}`, c]));
+    const cellBg = (oos, recall) => {
+      if (oos >= 35 && recall >= 60) return 'rgba(16,185,129,0.22)';
+      if (oos >= 25 && recall >= 50) return 'rgba(59,130,246,0.16)';
+      if (oos >= 15) return 'rgba(245,158,11,0.16)';
+      return 'rgba(244,63,94,0.16)';
+    };
+    return `
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px;">
+          <span class="pill ${hm.robustRatioPct >= 60 ? 'pill-emerald' : hm.robustRatioPct >= 35 ? 'pill-amber' : 'pill-rose'}">${escapeHtml(hm.verdict)}</span>
+          <span class="text-muted">穩健格數：<strong>${hm.robustCount} / ${hm.totalCells}</strong> (${hm.robustRatioPct}%)</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" style="font-size:11.5px; text-align:center;">
+            <thead>
+              <tr>
+                <th style="text-align:left;">黃燈門檻 \\ 均線</th>
+                ${hm.maValues.map((mv) => `<th class="font-mono">MA${mv}</th>`).join('')}
+              </tr>
+            </thead>
+            <tbody>
+              ${hm.yellowValues.map((yv) => `
+                <tr>
+                  <td class="font-mono" style="text-align:left; font-weight:700;">Y ≥ ${yv}</td>
+                  ${hm.maValues.map((mv) => {
+                    const c = cellMap.get(`${yv}:${mv}`);
+                    if (!c) return '<td>—</td>';
+                    return `
+                      <td class="font-mono" style="background:${cellBg(c.oosPrecisionPct, c.crashCapturePct)}; ${c.isCurrent ? 'outline:2px solid var(--accent-blue); font-weight:800;' : ''}" title="訓練勝率 ${c.isPrecisionPct}% | MDD ${c.mddStPct}% | 減碼 ${c.cutCount} 次">
+                        <div>OOS ${c.oosPrecisionPct}%${c.isCurrent ? ' ★' : ''}</div>
+                        <div class="text-muted" style="font-size:10px;">捕 ${c.crashCapturePct}% · 報 ${c.retStPct >= 0 ? '+' : ''}${c.retStPct}%</div>
+                      </td>
+                    `;
+                  }).join('')}
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
     `;
   }
 
@@ -1283,13 +1374,23 @@ export class TwseRadarUI {
             actionTitle: latestSummary?.actionTitle,
             targetPosPct: latestSummary?.targetPos
           },
-          backtestKpi: res.kpi || null,
+          scoreBreakdown: buildScoreBreakdown(rawData, res, params),
+          backtestKpi: buildRadarKpiSummary(res),
           activeParams: params
         };
       },
       rerender: () => this.render(container, state, store, showToast),
       showToast
     });
+
+    const heatmapBtn = container.querySelector('#btn-radar-run-heatmap');
+    if (heatmapBtn) {
+      heatmapBtn.addEventListener('click', () => {
+        this.heatmapResult = runSensitivityHeatmap(rawData, params, res.meta);
+        if (showToast) showToast(`🔥 已完成 25 組參數敏感度熱力圖（穩健率 ${this.heatmapResult.robustRatioPct}%）`);
+        this.render(container, state, store, showToast);
+      });
+    }
 
     const applyAiBtn = container.querySelector('[data-ai-radar-apply]');
     if (applyAiBtn) {

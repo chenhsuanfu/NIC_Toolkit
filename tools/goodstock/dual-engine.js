@@ -625,6 +625,98 @@ export function summarizeDualEngineUniverse(stocks, opts = {}) {
 }
 
 /**
+ * Single-pass O(N) Data Completeness Breakdown & Dual-Engine Filter Funnel Diagnostics.
+ * Reveals exactly which fields are missing and which layer filters out candidates.
+ */
+export function buildDualEngineDiagnostics(stocks, opts = {}) {
+  const list = Array.isArray(stocks) ? stocks : [];
+  const total = list.length;
+  const missing = {
+    ma200: 0,
+    rsi14: 0,
+    pe5yPct: 0,
+    fcf: 0,
+    high52w: 0,
+    volRatio20d: 0
+  };
+  const funnelA = {
+    total,
+    passSafety: 0,
+    passSafetyAndVal: 0,
+    triggeredA: 0,
+    watchA: 0,
+    cyclicalTrapBlocked: 0
+  };
+  const funnelB = {
+    total,
+    passTrend: 0,
+    passTrendAndCat: 0,
+    triggeredB: 0,
+    watchB: 0,
+    overextendedBlocked: 0
+  };
+  let incompleteCount = 0;
+
+  for (let i = 0; i < total; i++) {
+    const raw = list[i];
+    const res = raw?.dualEngine || evaluateDualEngine(raw, opts);
+    const m = res.metrics || {};
+
+    if (res.dataIncomplete) incompleteCount += 1;
+    if (m.ma200 === null || m.ma200 === undefined) missing.ma200 += 1;
+    if (m.rsi14 === null || m.rsi14 === undefined) missing.rsi14 += 1;
+    if (m.pe5yPct === null || m.pe5yPct === undefined) missing.pe5yPct += 1;
+    if (m.high52w === null || m.high52w === undefined) missing.high52w += 1;
+    if (m.volRatio20d === null || m.volRatio20d === undefined) missing.volRatio20d += 1;
+    const safetyChk = res.engineA?.checks?.[0];
+    if (safetyChk?.status === 'missing') missing.fcf += 1;
+
+    // Funnel A
+    if (res.cyclicalTrapWarning) funnelA.cyclicalTrapBlocked += 1;
+    const a1 = res.engineA?.checks?.[0]?.status === 'pass';
+    const a2 = res.engineA?.checks?.[1]?.status === 'pass';
+    if (a1) {
+      funnelA.passSafety += 1;
+      if (a2) funnelA.passSafetyAndVal += 1;
+    }
+    if (res.verdict === 'ENGINE_A') funnelA.triggeredA += 1;
+    if (res.verdict === 'WATCH_A') funnelA.watchA += 1;
+
+    // Funnel B
+    const b1 = res.engineB?.checks?.[0]?.status === 'pass';
+    const b2 = res.engineB?.checks?.[1]?.status === 'pass';
+    const b3Label = res.engineB?.checks?.[2]?.label || '';
+    if (b1) {
+      funnelB.passTrend += 1;
+      if (b2) funnelB.passTrendAndCat += 1;
+    }
+    if (b3Label === '乖離過大') funnelB.overextendedBlocked += 1;
+    if (res.verdict === 'ENGINE_B') funnelB.triggeredB += 1;
+    if (res.verdict === 'WATCH_B') funnelB.watchB += 1;
+  }
+
+  const incompletePct = total > 0 ? round1((incompleteCount / total) * 100) : 0;
+  const isDegraded = total === 0 || incompletePct > 20;
+  const trapOverlapPct = funnelA.passSafetyAndVal + funnelA.cyclicalTrapBlocked > 0
+    ? round1((funnelA.cyclicalTrapBlocked / (funnelA.passSafetyAndVal + funnelA.cyclicalTrapBlocked)) * 100)
+    : 0;
+
+  return {
+    completeness: {
+      total,
+      completeCount: total - incompleteCount,
+      incompleteCount,
+      incompletePct,
+      isDegraded,
+      missingBreakdown: missing
+    },
+    funnelA,
+    funnelB,
+    trapOverlapPct
+  };
+}
+
+/**
  * Build the structured Dual-Engine AI Qualitative Review Prompt pre-filled with GoodStock quantitative data.
  */
 export function buildDualEngineAiPrompt(stock, evalResult = null, opts = {}) {

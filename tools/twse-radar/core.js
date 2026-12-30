@@ -938,6 +938,156 @@ export function runQuantEngine(rawData, paramsIn = {}, dataMetaIn = DEFAULT_DATA
   };
 }
 
+/**
+ * Extract structured, non-null Backtest KPI summary from runQuantEngine output.
+ */
+export function buildRadarKpiSummary(res) {
+  if (!res) return null;
+  const r1 = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 10) / 10 : null);
+  const r2 = (v) => (Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) / 100 : null);
+  return {
+    sampleDays: res.n || 0,
+    totalYears: r2(res.totalYears),
+    strategyReturnPct: r1(res.retSt),
+    benchmarkReturnPct: r1(res.retBH),
+    strategyCagrPct: r1(res.cagrSt),
+    benchmarkCagrPct: r1(res.cagrBH),
+    strategyMddPct: r1(res.mddSt),
+    benchmarkMddPct: r1(res.mddBH),
+    mddReductionPct: r1(res.mddReductionPct),
+    strategyCalmar: r2(res.calmarSt),
+    benchmarkCalmar: r2(res.calmarBH),
+    actionPrecisionPct: r1(res.actionPrecision),
+    inSamplePrecisionPct: r1(res.isPrecision),
+    oosPrecisionPct: r1(res.oosPrecision),
+    crashCaptureRatePct: r1(res.eventRecall),
+    cutActionsCount: res.cutActionsValidCount || 0,
+    hitCutsCount: res.hitCuts || 0,
+    crashWavesTotal: Array.isArray(res.crashWaves) ? res.crashWaves.length : 0,
+    crashWavesHit: res.hitWaves || 0,
+    filteredDaysCount: res.filteredDaysCount || 0,
+    totalCostPct: r2(res.totalCostPct)
+  };
+}
+
+/**
+ * Decompose the latest day's 0..100 risk score into exact 5-factor contributions + US bull damping.
+ */
+export function buildScoreBreakdown(rawData, res, paramsIn = {}) {
+  if (!res || !res.n) return null;
+  const p = { ...DEFAULT_PARAMS, ...paramsIn };
+  const last = res.n - 1;
+  const meta = res.meta || DEFAULT_DATA_META;
+  const activeOtc = Boolean(meta.hasOtc && p.useOtcSignal);
+  const activeUs = Boolean(meta.hasUs && p.useUsFilter);
+  const w1 = meta.hasChip ? 30 : 0;
+  const w2 = 30;
+  const w3 = 25;
+  const w4 = activeOtc ? 15 : 0;
+  const w5 = activeUs ? 20 : 0;
+  const rawMax = Math.max(1, w1 + w2 + w3 + w4 + w5);
+  const normScale = 100.0 / rawMax;
+
+  const s1 = Boolean(res.sig1?.[last]);
+  const s2 = Boolean(res.sig2?.[last]);
+  const s3 = Boolean(res.sig3?.[last]);
+  const s4 = Boolean(res.sig4?.[last]);
+  const s5 = Boolean(res.sig5?.[last]);
+
+  const factors = [
+    { key: 'chip', label: '1. 外資籌碼撤退', triggered: s1, maxPts: Math.round(w1 * normScale), pts: s1 ? Math.round(w1 * normScale) : 0, active: w1 > 0 },
+    { key: 'trend', label: '2. 趨勢量價破線', triggered: s2, maxPts: Math.round(w2 * normScale), pts: s2 ? Math.round(w2 * normScale) : 0, active: true },
+    { key: 'vol', label: '3. 波動與融資維持率', triggered: s3, maxPts: Math.round(w3 * normScale), pts: s3 ? Math.round(w3 * normScale) : 0, active: true },
+    { key: 'otc', label: '4. OTC 櫃買廣度背離', triggered: s4, maxPts: Math.round(w4 * normScale), pts: s4 ? Math.round(w4 * normScale) : 0, active: w4 > 0 },
+    { key: 'us', label: '5. 美股費半 / VIX', triggered: s5, maxPts: Math.round(w5 * normScale), pts: s5 ? Math.round(w5 * normScale) : 0, active: w5 > 0 }
+  ];
+
+  const rawPts = (s1 ? w1 : 0) + (s2 ? w2 : 0) + (s3 ? w3 : 0) + (s4 ? w4 : 0) + (s5 ? w5 : 0);
+  const rawScore = Math.min(100, Math.round(rawPts * normScale));
+  const finalScore = Math.round(res.riskScore?.[last] ?? 0);
+  const usBullAdjustment = finalScore - rawScore; // -20 when US strong bull damped the score
+
+  return {
+    date: rawData?.[last]?.Date || null,
+    rawScore,
+    usBullAdjustment,
+    finalScore,
+    yellowTrigger: res.yellowTrigger ?? p.yellowScore,
+    redTrigger: res.redTrigger ?? p.redScore,
+    factors
+  };
+}
+
+/**
+ * 5x5 Parameter Sensitivity Heatmap (yellowScore x maLen) with Walk-Forward OOS validation.
+ * Reuses precomputeSeries once so all 25 evaluations finish in milliseconds.
+ */
+export function runSensitivityHeatmap(rawData, paramsIn = {}, dataMetaIn = DEFAULT_DATA_META) {
+  const base = { ...DEFAULT_PARAMS, ...paramsIn };
+
+  const yBase = Math.round(Number(base.yellowScore) || 70);
+  const mBase = Math.round(Number(base.maLen) || 15);
+  const yellowValues = Array.from(new Set([-10, -5, 0, 5, 10].map((d) => Math.max(50, Math.min(85, yBase + d))))).sort((a, b) => a - b);
+  const maValues = Array.from(new Set([-6, -3, 0, 3, 6].map((d) => Math.max(5, Math.min(60, mBase + d))))).sort((a, b) => a - b);
+
+  // Precompute once per maLen (5 times instead of 25) so maLen variation is 100% accurate and fast
+  const preByMa = new Map();
+  for (let mi = 0; mi < maValues.length; mi++) {
+    const mv = maValues[mi];
+    preByMa.set(mv, buildPrecomputed(rawData, { ...base, maLen: mv }));
+  }
+
+  const cells = [];
+  let robustCount = 0;
+  for (let yi = 0; yi < yellowValues.length; yi++) {
+    const yv = yellowValues[yi];
+    for (let mi = 0; mi < maValues.length; mi++) {
+      const mv = maValues[mi];
+      const testP = {
+        ...base,
+        yellowScore: yv,
+        redScore: Math.max(yv + 10, base.redScore),
+        maLen: mv
+      };
+      const r = runQuantEngine(rawData, testP, dataMetaIn, preByMa.get(mv));
+      const isCurrent = yv === yBase && mv === mBase;
+      const oosP = Math.round((r.oosPrecision || 0) * 10) / 10;
+      const recall = Math.round((r.eventRecall || 0) * 10) / 10;
+      const ret = Math.round((r.retSt || 0) * 10) / 10;
+      const mdd = Math.round((r.mddSt || 0) * 10) / 10;
+      if (oosP >= 30 && recall >= 50) robustCount += 1;
+      cells.push({
+        yellowScore: yv,
+        maLen: mv,
+        isCurrent,
+        oosPrecisionPct: oosP,
+        isPrecisionPct: Math.round((r.isPrecision || 0) * 10) / 10,
+        crashCapturePct: recall,
+        retStPct: ret,
+        mddStPct: mdd,
+        cutCount: r.cutActionsValidCount || 0
+      });
+    }
+  }
+
+  const robustRatioPct = cells.length ? Math.round((robustCount / cells.length) * 100) : 0;
+  const verdict = robustRatioPct >= 60
+    ? '🟢 穩健高原（鄰近參數皆維持高 OOS 勝率，過擬合風險低）'
+    : robustRatioPct >= 35
+      ? '🟡 中度敏感（部分鄰近區間有效，調整參數須留意邊界）'
+      : '🔴 過擬合警戒（僅少數參數點有效，建議放寬濾網或保守設定）';
+
+  return {
+    yellowValues,
+    maValues,
+    cells,
+    robustCount,
+    totalCells: cells.length,
+    robustRatioPct,
+    verdict
+  };
+}
+
 // =========================================================================
 // FinMind API Fetcher (5 Factors + OTC TPEx + Preserve Existing US/FX)
 // =========================================================================

@@ -438,3 +438,189 @@ export function analyzePortfolioIntel(state, opts = {}) {
     sopLookup
   };
 }
+
+/**
+ * Evaluate cross-module GoodStock data freshness / degradation status for Stock-Tracker.
+ */
+export function buildDataFreshnessStatus(intel, state = null) {
+  if (!intel) {
+    return { isDegraded: true, level: 'error', reasons: ['尚未初始化好股價交叉比對引擎'] };
+  }
+  const overview = (state?.stock?.overview || []).filter((r) => r && r['代號'] && (toNum(r['剩餘股數'], 0) || 0) > 0);
+  const hasTwHoldings = overview.some((r) => String(r['市場'] || 'TW').toUpperCase() === 'TW');
+  const hasUsHoldings = overview.some((r) => String(r['市場'] || '').toUpperCase() === 'US');
+
+  const reasons = [];
+  if (hasTwHoldings && !intel.loaded?.tw) reasons.push('台股好股價索引尚未載入（台股體質評分暫不可靠）');
+  if (hasUsHoldings && !intel.loaded?.us) reasons.push('美股好股價索引為空或尚未載入（美股五維評分與安全邊際暫缺）');
+
+  const matchRatePct = intel.holdingCount > 0
+    ? round1((intel.sopCrossCheck.matchedCount / intel.holdingCount) * 100)
+    : 100;
+  if (intel.holdingCount >= 3 && (intel.loaded?.tw || intel.loaded?.us) && matchRatePct < 40) {
+    reasons.push(`目前僅 ${intel.sopCrossCheck.matchedCount}/${intel.holdingCount} 檔 (${matchRatePct}%) 匹配到好股價評分，請觸發好股價資料更新`);
+  }
+
+  return {
+    isDegraded: reasons.length > 0,
+    level: (!intel.loaded?.tw && !intel.loaded?.us) ? 'error' : (reasons.length > 0 ? 'warn' : 'ok'),
+    matchRatePct,
+    reasons
+  };
+}
+
+/**
+ * Build TWSE Radar × Stock-Tracker Trim Action Plan & Entity HHI Stress Test.
+ * Automatically prioritizes trimming: (1) Red-light alert holdings, (2) Weak GoodStock score, (3) High Entity concentration.
+ */
+export function buildRadarTrimPlan(state, intel, opts = {}) {
+  let liveRadar = opts.radarSummary || null;
+  if (!liveRadar && typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem('nic_twse_radar_v1');
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed?.latestSummary) liveRadar = parsed.latestSummary;
+    } catch (_) {}
+  }
+
+  const mode = String(opts.simulateMode || 'LIVE').toUpperCase(); // 'LIVE' | 'YELLOW' | 'RED'
+  let targetPosPct = 100;
+  let radarLabel = '🟢 綠燈滿倉（無須減碼）';
+  let radarScore = toNum(liveRadar?.score, null);
+  let radarDate = liveRadar?.date || null;
+
+  if (mode === 'YELLOW') {
+    targetPosPct = 55;
+    radarLabel = '🟡 壓力測試：黃燈減碼（目標水位 55%）';
+  } else if (mode === 'RED') {
+    targetPosPct = 15;
+    radarLabel = '🔴 壓力測試：紅燈重砍（目標水位 15%）';
+  } else if (liveRadar && toNum(liveRadar.targetPos, null) !== null) {
+    targetPosPct = Math.max(0, Math.min(100, Math.round(Number(liveRadar.targetPos))));
+    radarLabel = targetPosPct <= 25
+      ? `🔴 雷達紅燈（目標水位 ${targetPosPct}%）`
+      : targetPosPct < 95
+        ? `🟡 雷達黃燈（目標水位 ${targetPosPct}%）`
+        : `🟢 雷達綠燈（目標水位 ${targetPosPct}%）`;
+  }
+
+  const overview = (state?.stock?.overview || []).filter((r) => r && r['代號'] && (toNum(r['剩餘股數'], 0) || 0) > 0);
+  let totalMarketTwd = 0;
+  for (let i = 0; i < overview.length; i++) {
+    totalMarketTwd += Math.max(0, toNum(overview[i]['市值(TWD)'], 0) || 0);
+  }
+
+  const trimRatioPct = Math.max(0, 100 - targetPosPct);
+  const recommendedTrimTwd = Math.round(totalMarketTwd * (trimRatioPct / 100));
+
+  if (recommendedTrimTwd <= 0 || overview.length === 0) {
+    return {
+      mode,
+      radarLabel,
+      radarScore,
+      radarDate,
+      targetPosPct,
+      trimRatioPct,
+      totalMarketTwd: Math.round(totalMarketTwd),
+      recommendedTrimTwd: 0,
+      preTrimEntityHhi: intel?.entityHhi ?? 0,
+      postTrimEntityHhi: intel?.entityHhi ?? 0,
+      suggestions: []
+    };
+  }
+
+  const entityWeightMap = new Map((intel?.entities || []).map((e) => [e.entityId, e.weightPct]));
+  const scored = overview.map((r) => {
+    const code = String(r['代號'] || '').trim();
+    const market = String(r['市場'] || 'TW').toUpperCase();
+    const mktTwd = Math.max(0, toNum(r['市值(TWD)'], 0) || 0);
+    const type = String(r['類型'] || '未分類');
+    const hi = intel?.getHoldingIntel(code, market) || null;
+    const entityId = hi?.entityId || normalizeTicker(code);
+    const entityWeightPct = entityWeightMap.get(entityId) || 0;
+
+    let priority = 0;
+    const reasons = [];
+    if (hi?.hasRedAlert) {
+      priority += 100;
+      reasons.push('紅燈風控警示');
+    }
+    if (hi?.sopSignal === 'bearish' || hi?.healthColor === 'RED') {
+      priority += 60;
+      reasons.push(`體質偏弱(${hi.scoreLabel || '紅燈'})`);
+    } else if (hi?.score !== null && hi?.score !== undefined && hi.score < (market === 'US' ? 3.0 : 2.5)) {
+      priority += 25;
+      reasons.push(`評分偏低(${hi.scoreLabel})`);
+    }
+    if (entityWeightPct >= 15) {
+      priority += 40;
+      reasons.push(`實質歸戶集中(${entityWeightPct}%)`);
+    } else if (entityWeightPct >= 10) {
+      priority += 20;
+      reasons.push(`實質歸戶偏高(${entityWeightPct}%)`);
+    }
+    if (/(樂透|衛星|投機|短線|波段)/i.test(type)) {
+      priority += 25;
+      reasons.push(`${type}高波動`);
+    }
+    if (reasons.length === 0) reasons.push('依大盤水位等比例控管');
+
+    return {
+      code,
+      name: hi?.name || code,
+      market,
+      type,
+      entityId,
+      marketTwd: Math.round(mktTwd),
+      weightPct: hi?.weightPct || 0,
+      entityWeightPct,
+      scoreLabel: hi?.scoreLabel || null,
+      priority,
+      reasons
+    };
+  }).sort((a, b) => (b.priority - a.priority) || (b.marketTwd - a.marketTwd));
+
+  // Allocate recommendedTrimTwd across prioritized holdings
+  let remaining = recommendedTrimTwd;
+  const maxCutRatioPerStock = targetPosPct <= 25 ? 0.90 : 0.60;
+  const postEntityMkt = new Map();
+  for (const s of scored) {
+    postEntityMkt.set(s.entityId, (postEntityMkt.get(s.entityId) || 0) + s.marketTwd);
+  }
+
+  const suggestions = [];
+  for (const s of scored) {
+    if (remaining <= 0) break;
+    const maxCut = Math.round(s.marketTwd * maxCutRatioPerStock);
+    const cutTwd = Math.min(remaining, maxCut);
+    if (cutTwd <= 0) continue;
+    remaining -= cutTwd;
+    postEntityMkt.set(s.entityId, Math.max(0, (postEntityMkt.get(s.entityId) || 0) - cutTwd));
+    suggestions.push({
+      ...s,
+      suggestedTrimTwd: cutTwd,
+      trimPctOfHolding: s.marketTwd > 0 ? round1((cutTwd / s.marketTwd) * 100) : 0
+    });
+  }
+
+  const postTotal = Math.max(1, Array.from(postEntityMkt.values()).reduce((acc, v) => acc + v, 0));
+  let postHhi = 0;
+  for (const v of postEntityMkt.values()) {
+    const w = (v / postTotal) * 100;
+    postHhi += w * w;
+  }
+
+  return {
+    mode,
+    radarLabel,
+    radarScore,
+    radarDate,
+    targetPosPct,
+    trimRatioPct,
+    totalMarketTwd: Math.round(totalMarketTwd),
+    recommendedTrimTwd,
+    preTrimEntityHhi: intel?.entityHhi ?? 0,
+    postTrimEntityHhi: Math.round(postHhi),
+    suggestions: suggestions.slice(0, 8)
+  };
+}

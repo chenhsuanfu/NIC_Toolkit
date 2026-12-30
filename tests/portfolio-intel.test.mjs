@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   analyzePortfolioIntel,
   resolveEntity,
-  normalizeSector
+  normalizeSector,
+  buildDataFreshnessStatus,
+  buildRadarTrimPlan
 } from '../tools/stock-tracker/portfolio-intel.js';
 import {
   buildStockPortfolioMetrics,
@@ -175,4 +177,31 @@ test('AI Advisor receives non-zero sopCrossCheck, entityConcentration, sectorExp
   assert.ok(built.prompt.includes('entityConcentration'));
   assert.ok(built.prompt.includes('sectorExposure'));
   assert.ok(built.prompt.includes('"bullishCount": 4'));
+});
+
+test('buildDataFreshnessStatus detects missing US/TW GoodStock indices and degrades cleanly', () => {
+  const degradedIntel = analyzePortfolioIntel(MOCK_STATE, { twStocks: MOCK_TW_STOCKS, usStocks: [] });
+  const fresh = buildDataFreshnessStatus(degradedIntel, MOCK_STATE);
+  assert.equal(fresh.isDegraded, true);
+  assert.ok(fresh.reasons.some((r) => r.includes('美股')));
+
+  const fullIntel = analyzePortfolioIntel(MOCK_STATE, { twStocks: MOCK_TW_STOCKS, usStocks: MOCK_US_STOCKS });
+  const okFresh = buildDataFreshnessStatus(fullIntel, MOCK_STATE);
+  assert.equal(okFresh.isDegraded, false);
+});
+
+test('buildRadarTrimPlan prioritizes Red Alerts & Low Scores and lowers Entity HHI under Yellow/Red stress test', () => {
+  const intel = analyzePortfolioIntel(MOCK_STATE, { twStocks: MOCK_TW_STOCKS, usStocks: MOCK_US_STOCKS });
+  const yellowPlan = buildRadarTrimPlan(MOCK_STATE, intel, { simulateMode: 'YELLOW' });
+  assert.equal(yellowPlan.targetPosPct, 55);
+  assert.equal(yellowPlan.recommendedTrimTwd, 450000);
+  assert.ok(yellowPlan.suggestions.length >= 2);
+  // First two priority trims should be 3711 (High weight + low score red alert) and MEME (Lottery deep loss red alert)
+  const top2Codes = yellowPlan.suggestions.slice(0, 2).map((s) => s.code);
+  assert.ok(top2Codes.includes('3711.TW'));
+  assert.ok(top2Codes.includes('MEME'));
+
+  const liveGreen = buildRadarTrimPlan(MOCK_STATE, intel, { radarSummary: { score: 20, targetPos: 100 } });
+  assert.equal(liveGreen.recommendedTrimTwd, 0);
+  assert.equal(liveGreen.suggestions.length, 0);
 });

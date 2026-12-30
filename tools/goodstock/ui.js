@@ -2,7 +2,7 @@ import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
 import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorningstarFairValue, buildUsAiValuationPrompt } from './us-core.js';
 import { HORIZON_OPTIONS, parseAiStockValuationResponse } from './time-machine.js';
-import { DUAL_ENGINE_META, evaluateDualEngine, summarizeDualEngineUniverse, buildDualEngineAiPrompt } from './dual-engine.js';
+import { DUAL_ENGINE_META, evaluateDualEngine, summarizeDualEngineUniverse, buildDualEngineAiPrompt, buildDualEngineDiagnostics } from './dual-engine.js';
 import { renderAiAdvisorPanel, bindAiAdvisorPanel } from '../../core/ai-advisor.js';
 import { GasApiClient } from '../../core/api-client.js';
 
@@ -451,7 +451,7 @@ export class GoodStockUI {
 
       <div id="goodstock-main-body">
         ${isAiAdvisor
-          ? renderAiAdvisorPanel(this.aiAdvisorState, 'goodstock')
+          ? `${this._renderGoodStockDiagnosticsCard(state)}${renderAiAdvisorPanel(this.aiAdvisorState, 'goodstock')}`
           : isUsMarket
             ? this._renderUsSopScreener(state)
             : this._renderTwMarketMain(state, universe, industries)}
@@ -461,6 +461,81 @@ export class GoodStockUI {
     `;
 
     this._bindEvents(container, state, store, showToast);
+  }
+
+  _renderGoodStockDiagnosticsCard(state) {
+    const twUni = GoodStockCore.getEnrichedUniverse(state);
+    const usUni = UsGoodStockCore.getRawStocks();
+    const twDiag = buildDualEngineDiagnostics(twUni, { market: 'TW' });
+    const usDiag = buildDualEngineDiagnostics(usUni, { market: 'US' });
+
+    const renderMktBlock = (title, diag) => {
+      const c = diag.completeness;
+      const mb = c.missingBreakdown;
+      const fa = diag.funnelA;
+      const fb = diag.funnelB;
+      const bar = (label, cnt, tot, tone = 'var(--accent-blue)') => {
+        const pct = tot > 0 ? Math.round((cnt / tot) * 1000) / 10 : 0;
+        return `
+          <div style="font-size:11.5px; margin-bottom:4px;">
+            <div style="display:flex; justify-content:space-between;">
+              <span>${label}</span>
+              <span class="font-mono"><strong>${cnt}</strong> (${pct}%)</span>
+            </div>
+            <div style="height:6px; border-radius:3px; background:rgba(148,163,184,0.16); overflow:hidden;">
+              <div style="height:100%; width:${Math.max(cnt > 0 ? 3 : 0, Math.min(100, pct))}%; background:${tone};"></div>
+            </div>
+          </div>
+        `;
+      };
+      return `
+        <div style="padding:10px 12px; border-radius:10px; border:1px solid ${c.isDegraded ? 'rgba(245,158,11,0.45)' : 'var(--border-color)'}; background:var(--bg-subtle);">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px;">
+            <strong style="font-size:13px;">${title}（共 ${c.total} 檔）</strong>
+            <span class="pill ${c.isDegraded ? 'pill-amber' : 'pill-emerald'}" style="font-size:11px;">
+              ${c.total === 0 ? '⚠️ 索引尚未載入' : c.isDegraded ? `⚠️ 不完整率 ${c.incompletePct}%（已降級保護）` : `🟢 完整率 ${(100 - c.incompletePct).toFixed(1)}%`}
+            </span>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:5px; margin-bottom:10px; font-size:11px;">
+            <span class="pill font-mono">缺 200MA: ${mb.ma200}</span>
+            <span class="pill font-mono">缺 RSI(14): ${mb.rsi14}</span>
+            <span class="pill font-mono">缺 5Y PE%: ${mb.pe5yPct}</span>
+            <span class="pill font-mono">缺 FCF: ${mb.fcf}</span>
+            <span class="pill font-mono">缺 52W: ${mb.high52w}</span>
+            <span class="pill font-mono">缺量比: ${mb.volRatio20d}</span>
+          </div>
+          <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:10px;">
+            <div>
+              <div style="font-size:11.5px; font-weight:700; margin-bottom:4px;">🛡️ 引擎 A（逆勢左側漏斗）</div>
+              ${bar('1. 安全網通過', fa.passSafety, fa.total, 'var(--accent-blue)')}
+              ${bar('2. 安全網＋低估錨定', fa.passSafetyAndVal, fa.total, 'var(--accent-blue)')}
+              ${bar('3. 正式觸發 / 準左側', fa.triggeredA + fa.watchA, fa.total, 'var(--accent-emerald)')}
+              <div class="text-muted" style="font-size:10.5px;">景氣循環低 PE 陷阱攔截：<strong>${fa.cyclicalTrapBlocked}</strong> 檔（攔截比 ${diag.trapOverlapPct}%）</div>
+            </div>
+            <div>
+              <div style="font-size:11.5px; font-weight:700; margin-bottom:4px;">🚀 引擎 B（順勢右側漏斗）</div>
+              ${bar('1. 多頭趨勢模板通過', fb.passTrend, fb.total, 'var(--accent-emerald)')}
+              ${bar('2. 趨勢＋基本面催化', fb.passTrendAndCat, fb.total, 'var(--accent-emerald)')}
+              ${bar('3. 正式觸發 / 準右側', fb.triggeredB + fb.watchB, fb.total, 'var(--accent-amber)')}
+              <div class="text-muted" style="font-size:10.5px;">突破乖離過大（&gt;12%）攔截：<strong>${fb.overextendedBlocked}</strong> 檔</div>
+            </div>
+          </div>
+        </div>
+      `;
+    };
+
+    return `
+      <div class="card" style="margin-bottom:14px;">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div class="card-title">🩺 好股價資料健康度與雙引擎篩選漏斗診斷</div>
+          <span class="text-muted" style="font-size:11.5px;">一眼定位缺失欄位與各層過濾瓶頸</span>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(340px, 1fr)); gap:12px;">
+          ${renderMktBlock('🇹🇼 台股母體', twDiag)}
+          ${renderMktBlock('🇺🇸 美股母體', usDiag)}
+        </div>
+      </div>
+    `;
   }
 
   _renderTwMarketMain(state, universe, industries) {
@@ -3404,6 +3479,8 @@ export class GoodStockUI {
         const usAcc = UsGoodStockCore.getMarketSopAccuracy({ horizon: 'T60' });
         const twDe = summarizeDualEngineUniverse(twUni, { market: 'TW' });
         const usDe = summarizeDualEngineUniverse(usUni, { market: 'US' });
+        const twDiag = buildDualEngineDiagnostics(twUni, { market: 'TW' });
+        const usDiag = buildDualEngineDiagnostics(usUni, { market: 'US' });
         return {
           twMarket: {
             universeCount: twUni.length,
@@ -3414,7 +3491,8 @@ export class GoodStockUI {
               bearishWinRatePct: twAcc.bearishWinRatePct,
               combinedAccuracyPct: twAcc.combinedAccuracyPct
             } : null,
-            dualEngine: twDe
+            dualEngine: twDe,
+            diagnostics: twDiag
           },
           usMarket: {
             universeCount: usUni.length,
@@ -3426,7 +3504,8 @@ export class GoodStockUI {
               bearishWinRatePct: usAcc.bearishWinRatePct,
               combinedAccuracyPct: usAcc.combinedAccuracyPct
             } : null,
-            dualEngine: usDe
+            dualEngine: usDe,
+            diagnostics: usDiag
           }
         };
       },

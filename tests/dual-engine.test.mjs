@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   evaluateDualEngine,
   summarizeDualEngineUniverse,
-  buildDualEngineAiPrompt
+  buildDualEngineAiPrompt,
+  buildDualEngineDiagnostics
 } from '../tools/goodstock/dual-engine.js';
 
 test('Engine A (TW): passes all 3 core layers and builds 30/30/40 pyramid plan', () => {
@@ -224,4 +225,34 @@ test('GoodStockUI renders Dual-Engine filter bar and detail tab cleanly for both
   assert.ok(detailHtml.includes('引擎 B：順勢右側'));
   assert.ok(detailHtml.includes('動能進攻倉'));
   assert.ok(detailHtml.includes('複製 AI 雙引擎複核 Prompt'));
+});
+
+test('buildDualEngineDiagnostics breaks down missing fields and Engine A/B filter funnels accurately', () => {
+  const diag = buildDualEngineDiagnostics([
+    { code: 'A1', price: 100 }, // missing 200MA, RSI, 5Y PE, FCF, 52W, volRatio
+    {
+      code: 'B1',
+      price: 145,
+      ma20: 138,
+      ma50: 132,
+      ma150: 120,
+      ma200: 110,
+      ma200Slope20d: 3.8,
+      high52w: 150,
+      low52w: 85,
+      high20d: 144,
+      volRatio20d: 1.85,
+      atrRatio: 0.92,
+      earningsGrowthPct: 42,
+      rsRating: 94,
+      freeCashflowB: 20,
+      finHealth: { healthColor: 'GREEN', avgScore: 4.5 }
+    }
+  ], { market: 'US' });
+
+  assert.equal(diag.completeness.total, 2);
+  assert.equal(diag.completeness.missingBreakdown.ma200, 1);
+  assert.equal(diag.completeness.isDegraded, true);
+  assert.equal(diag.funnelB.passTrend, 1);
+  assert.equal(diag.funnelB.triggeredB, 1);
 });

@@ -2,7 +2,7 @@ import { StockCore } from './core.js';
 import { renderAiAdvisorPanel, bindAiAdvisorPanel } from '../../core/ai-advisor.js';
 import { GoodStockCore } from '../goodstock/core.js';
 import { UsGoodStockCore } from '../goodstock/us-core.js';
-import { analyzePortfolioIntel } from './portfolio-intel.js';
+import { analyzePortfolioIntel, buildDataFreshnessStatus, buildRadarTrimPlan } from './portfolio-intel.js';
 
 const toNum = (v, fallback = 0) => {
   if (v === null || v === undefined || v === '') return fallback;
@@ -32,6 +32,7 @@ export class StockTrackerUI {
     this.filterType = 'ALL';
     this.searchQuery = '';
     this.onlyRedAlerts = false;
+    this.radarTrimMode = 'LIVE'; // 'LIVE' | 'YELLOW' | 'RED'
     this._gsPreloadTriggered = false;
     this._lastPortfolioIntel = null;
     this.showAddForm = false;
@@ -641,15 +642,23 @@ export class StockTrackerUI {
     `;
   }
 
-  _renderPortfolioIntelDashboard(intel) {
+  _renderPortfolioIntelDashboard(intel, state) {
     if (!intel || intel.holdingCount === 0) return '';
     const ec = intel.entityConcentration;
     const hhiIncreased = intel.hhiDelta > 0;
     const topSectors = (intel.sectorExposure || []).slice(0, 6);
     const maxSecPct = Math.max(10, ...topSectors.map((s) => s.weightPct || 0));
     const idxReady = intel.loaded.tw || intel.loaded.us;
+    const freshness = buildDataFreshnessStatus(intel, state);
+    const trimPlan = buildRadarTrimPlan(state, intel, { simulateMode: this.radarTrimMode });
 
     return `
+      ${freshness.isDegraded ? `
+        <div style="margin-bottom:10px; padding:8px 12px; border-radius:8px; border:1px solid ${freshness.level === 'error' ? 'var(--accent-rose)' : 'var(--accent-amber)'}; background:${freshness.level === 'error' ? 'rgba(244,63,94,0.08)' : 'rgba(245,158,11,0.09)'}; font-size:12px;">
+          <strong>⚠️ 好股價跨模組資料降級警示：</strong>${freshness.reasons.map((r) => escapeHtml(r)).join('；')}（部分評分暫不可靠，請至好股價觸發更新）。
+        </div>
+      ` : ''}
+
       <div class="card" style="margin-bottom:14px; padding:12px 14px; border-left:3px solid ${intel.redAlertCount > 0 ? 'var(--accent-rose)' : 'var(--accent-blue)'};">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
           <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
@@ -693,6 +702,52 @@ export class StockTrackerUI {
             `;
           }).join('')}
         </div>
+
+        <!-- TWSE Radar Trim Action & Entity HHI Stress Test -->
+        <div style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--border-color);">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px;">
+              <strong>📡 大盤雷達減碼應變與壓力測試：</strong>
+              <span class="pill ${trimPlan.targetPosPct <= 25 ? 'pill-rose' : trimPlan.targetPosPct < 95 ? 'pill-amber' : 'pill-emerald'}" style="font-size:11px;">${escapeHtml(trimPlan.radarLabel)}</span>
+              ${trimPlan.recommendedTrimTwd > 0 ? `
+                <span class="pill pill-rose font-mono mask-amount" style="font-size:11px;">建議減碼 $${fmtInt(trimPlan.recommendedTrimTwd)} (${trimPlan.trimRatioPct}%)</span>
+                <span class="pill pill-blue font-mono" style="font-size:11px;">減碼後 Entity HHI：${trimPlan.preTrimEntityHhi} → <strong>${trimPlan.postTrimEntityHhi}</strong></span>
+              ` : `<span class="text-muted" style="font-size:11.5px;">目前無須減碼，可點右側按鈕預演黃燈／紅燈情境</span>`}
+            </div>
+            <div style="display:flex; gap:4px; flex-wrap:wrap;">
+              <button type="button" class="btn btn-sm ${this.radarTrimMode === 'LIVE' ? 'btn-primary' : 'btn-ghost'}" data-trim-sim-mode="LIVE" style="font-size:11px; padding:2px 7px;">即時雷達</button>
+              <button type="button" class="btn btn-sm ${this.radarTrimMode === 'YELLOW' ? 'btn-primary' : 'btn-ghost'}" data-trim-sim-mode="YELLOW" style="font-size:11px; padding:2px 7px;">🟡 模擬黃燈 55%</button>
+              <button type="button" class="btn btn-sm ${this.radarTrimMode === 'RED' ? 'btn-primary' : 'btn-ghost'}" data-trim-sim-mode="RED" style="font-size:11px; padding:2px 7px;">🔴 模擬紅燈 15%</button>
+            </div>
+          </div>
+
+          ${trimPlan.suggestions.length > 0 ? `
+            <div class="table-wrap">
+              <table class="data-table" style="font-size:11.5px;">
+                <thead>
+                  <tr>
+                    <th>優先順序</th>
+                    <th>代號</th>
+                    <th>優先減碼依據（紅燈 → 低分 → 高集中度）</th>
+                    <th style="text-align:right;">建議調降金額 (TWD)</th>
+                    <th style="text-align:right;">佔該檔比例</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${trimPlan.suggestions.map((sg, idx) => `
+                    <tr>
+                      <td class="font-mono" style="font-weight:700;">#${idx + 1}</td>
+                      <td class="font-mono" style="font-weight:700; color:var(--accent-blue);">${escapeHtml(sg.code)}</td>
+                      <td>${sg.reasons.map((rs) => `<span class="pill" style="font-size:10px; margin-right:3px;">${escapeHtml(rs)}</span>`).join('')}</td>
+                      <td class="font-mono mask-amount text-rose" style="text-align:right; font-weight:700;">-$${fmtInt(sg.suggestedTrimTwd)}</td>
+                      <td class="font-mono" style="text-align:right;">-${sg.trimPctOfHolding}%</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            </div>
+          ` : ''}
+        </div>
       </div>
     `;
   }
@@ -705,7 +760,7 @@ export class StockTrackerUI {
     const holdings = this._sortHoldingsList(filteredByAlert);
     return `
       ${this._renderSelectedSymbolLotsPanel(state, options)}
-      ${this._renderPortfolioIntelDashboard(intel)}
+      ${this._renderPortfolioIntelDashboard(intel, state)}
 
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap;">
@@ -1451,6 +1506,12 @@ export class StockTrackerUI {
         this.render(container, store.getState(), store, showToast);
       });
     }
+    container.querySelectorAll('[data-trim-sim-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.radarTrimMode = btn.getAttribute('data-trim-sim-mode') || 'LIVE';
+        this.render(container, store.getState(), store, showToast);
+      });
+    });
     container.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.activeTab = btn.getAttribute('data-tab');
