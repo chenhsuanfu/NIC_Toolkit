@@ -1582,16 +1582,19 @@ export class GoodStockUI {
     const prevCode = hasNav && idx > 0 ? navCodes[idx - 1] : null;
     const nextCode = hasNav && idx < navCodes.length - 1 ? navCodes[idx + 1] : null;
     const avgSix = stock.sixEval?.current?.avgScore;
-    const q8Desc = (stock.quarters || []).slice(-8).reverse();
-    const m12Desc = (stock.monthlyRevenues || []).slice(-12).reverse();
+    const q8 = (stock.quarters || []).slice(-8);
+    const q8Desc = [...q8].reverse();
+    const m36 = (stock.monthlyRevenues || []).slice(-36);
+    const m12Desc = [...m36].slice(-12).reverse();
     const { peBands, fromFvPe, savedPe } = this._getTargetPeBandsForStock(stock);
     const target1Y = GoodStockCore.estimateTargetPrices(stock, { horizon: 1, peBands });
-    const sixScores = stock.sixEval?.current?.scores || [];
-    const landmineItems = stock.landmines?.items || [];
+    const landmines = stock.landmines || GoodStockCore.evaluateLandmines(stock);
+    const sixEval = stock.sixEval || GoodStockCore.evaluateSixIndicatorsWithHistory(stock);
+    const growth = GoodStockCore.evaluateGrowthAnalysis(stock);
 
     return `
       <div id="tw-sop-modal-backdrop" style="position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.78); display:flex; align-items:flex-start; justify-content:center; padding:calc(64px + env(safe-area-inset-top, 0px)) 12px calc(18px + env(safe-area-inset-bottom, 0px)) 12px;">
-        <div class="card" id="tw-sop-modal-dialog" role="dialog" aria-modal="true" aria-label="${stock.code} 台股完整資訊" style="width:100%; max-width:820px; max-height:calc(100dvh - 88px - env(safe-area-inset-top, 0px)); display:flex; flex-direction:column; overflow:hidden; margin:0; padding:0; background:var(--bg-card, #161f33); border:1px solid var(--accent-blue); box-shadow:0 20px 50px rgba(0,0,0,0.55);">
+        <div class="card" id="tw-sop-modal-dialog" role="dialog" aria-modal="true" aria-label="${stock.code} 台股完整資訊" style="width:100%; max-width:980px; max-height:calc(100dvh - 88px - env(safe-area-inset-top, 0px)); display:flex; flex-direction:column; overflow:hidden; margin:0; padding:0; background:var(--bg-card, #161f33); border:1px solid var(--accent-blue); box-shadow:0 20px 50px rgba(0,0,0,0.55);">
           <div class="card-header" style="flex-shrink:0; flex-wrap:wrap; gap:8px; margin:0; padding:12px 14px; background:var(--bg-card, #161f33); border-bottom:1px solid var(--border-color);">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <span class="font-mono" style="font-size:18px; font-weight:800; color:var(--accent-blue);">${stock.code}</span>
@@ -1606,7 +1609,6 @@ export class GoodStockUI {
                 <span class="font-mono text-muted" style="font-size:11.5px;">${idx + 1} / ${navCodes.length}</span>
                 <button type="button" class="btn btn-ghost btn-sm" data-tw-sop-nav="${nextCode || ''}" ${nextCode ? '' : 'disabled'}>下一檔 ▶</button>
               ` : ''}
-              <button type="button" class="btn btn-ghost btn-sm" data-open-stock="${stock.code}">↗ 完整健診頁</button>
               <button type="button" class="btn btn-primary btn-sm" id="btn-tw-sop-close-inspect">✕ 關閉</button>
             </div>
           </div>
@@ -1614,8 +1616,9 @@ export class GoodStockUI {
             <div class="sub-tabs" style="margin:0 0 10px 0;">
               <button type="button" class="sub-tab ${this.twModalTab === 'fairvalue' ? 'active' : ''}" data-tw-modal-tab="fairvalue">💎 公允價與目標價</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'ai_cal' ? 'active' : ''}" data-tw-modal-tab="ai_cal">🤖 AI 校準</button>
-              <button type="button" class="sub-tab ${this.twModalTab === 'six' ? 'active' : ''}" data-tw-modal-tab="six">📊 六大指標與地雷</button>
-              <button type="button" class="sub-tab ${this.twModalTab === 'financials' ? 'active' : ''}" data-tw-modal-tab="financials">📈 8季財報與月營收</button>
+              <button type="button" class="sub-tab ${this.twModalTab === 'six' ? 'active' : ''}" data-tw-modal-tab="six">📊 完整財務健診</button>
+              <button type="button" class="sub-tab ${this.twModalTab === 'timemachine' ? 'active' : ''}" data-tw-modal-tab="timemachine">⏳ 時光機驗證</button>
+              <button type="button" class="sub-tab ${this.twModalTab === 'financials' ? 'active' : ''}" data-tw-modal-tab="financials">📈 財報與月營收</button>
             </div>
 
             <div style="display:flex; flex-wrap:wrap; gap:6px; font-size:11.5px; margin-bottom:8px;">
@@ -1662,112 +1665,15 @@ export class GoodStockUI {
               ${this._renderStockAiCalibrationTab(stock, 'TW')}
             ` : this.twModalTab === 'six' ? `
               ${this._renderTradeActionBar(stock)}
-              <div style="margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:10px;">
-                <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
-                  <div style="font-size:12.5px; font-weight:700; margin-bottom:8px;">
-                    📊 財務六大指標（均分 ${fmtFixed(avgSix, 2)} / 4.0）
-                    ${this._renderDeltaBadge(stock.sixEval?.deltaMoM, '月 ')}
-                    ${this._renderDeltaBadge(stock.sixEval?.deltaQoQ, '季 ')}
-                  </div>
-                  <div style="display:flex; flex-direction:column; gap:7px; font-size:12px;">
-                    ${sixScores.map((sc) => {
-                      const val = isFiniteNum(sc.score) ? Number(sc.score) : null;
-                      const pct = val !== null ? Math.max(0, Math.min(100, (val / 4) * 100)) : 0;
-                      const barColor = val === null
-                        ? 'var(--border-color)'
-                        : val >= 3.0
-                          ? 'var(--accent-emerald, #10b981)'
-                          : val >= 2.0
-                            ? 'var(--accent-amber, #f59e0b)'
-                            : 'var(--accent-rose, #f43f5e)';
-                      return `
-                        <div style="padding:5px 7px; border-radius:6px; background:var(--bg-elevated, rgba(255,255,255,0.02));">
-                          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-                            <span>${sc.label || sc.key}</span>
-                            <span class="font-mono" style="font-weight:700; color:${barColor};">${val !== null ? `${fmtFixed(val, 1)} / 4` : '不評分'}</span>
-                          </div>
-                          <div style="height:6px; border-radius:999px; background:rgba(148,163,184,0.18); overflow:hidden;">
-                            <div style="width:${pct}%; height:100%; border-radius:999px; background:${barColor}; transition:width 0.2s ease;"></div>
-                          </div>
-                        </div>
-                      `;
-                    }).join('')}
-                  </div>
-                </div>
-                <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
-                  <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">🛡️ 7 大財務地雷檢核（踩雷 ${stock.landmines?.hitCount ?? 0} 項）</div>
-                  <div style="display:flex; flex-direction:column; gap:5px; font-size:11.5px;">
-                    ${landmineItems.map((lm) => `
-                      <div style="display:flex; justify-content:space-between; align-items:center; gap:6px; padding:4px 6px; border-radius:6px; background:${lm.hit ? 'rgba(244,63,94,0.1)' : 'var(--bg-elevated, rgba(255,255,255,0.02))'};">
-                        <span>${lm.hit ? '🔴' : '🟢'} ${lm.label}</span>
-                        <span class="text-muted">${lm.detail || (lm.hit ? '警示' : '通過')}</span>
-                      </div>
-                    `).join('')}
-                  </div>
-                </div>
+              <div style="margin-top:10px;">
+                ${this._renderHealthCheckBlock(stock, landmines, sixEval, growth)}
               </div>
+            ` : this.twModalTab === 'timemachine' ? `
+              ${this._renderTimeMachineBlock(stock, 'TW', { embedded: true })}
             ` : `
-              ${q8Desc.length ? `
-                <div style="margin-top:6px;">
-                  <div style="font-size:12px; font-weight:700; margin-bottom:6px;">📊 近 8 季財報</div>
-                  <div class="table-wrap">
-                    <table class="data-table" style="font-size:11.5px;">
-                      <thead>
-                        <tr>
-                          <th>季度</th>
-                          <th style="text-align:right;">營收 (M)</th>
-                          <th style="text-align:right;">營收 YoY</th>
-                          <th style="text-align:right;">營益率</th>
-                          <th style="text-align:right;">EPS</th>
-                          <th style="text-align:right;">累計 FCF (M)</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${q8Desc.map((q) => `
-                          <tr>
-                            <td class="font-mono" style="font-weight:700;">${q.q}</td>
-                            <td class="font-mono" style="text-align:right;">${fmtNum(q.revM, 0)}</td>
-                            <td class="font-mono ${pctToneClass(q.revYoY)}" style="text-align:right;">${fmtSignedPct(q.revYoY, 1)}</td>
-                            <td class="font-mono" style="text-align:right;">${fmtFixed(q.opMargin, 1, '%')}</td>
-                            <td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(q.eps, 2)}</td>
-                            <td class="font-mono" style="text-align:right;">${fmtNum(q.fcfM, 0)}</td>
-                          </tr>
-                        `).join('')}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ` : ''}
-              ${m12Desc.length ? `
-                <div style="margin-top:12px;">
-                  <div style="font-size:12px; font-weight:700; margin-bottom:6px;">📅 近 12 個月營收</div>
-                  <div class="table-wrap">
-                    <table class="data-table" style="font-size:11.5px;">
-                      <thead>
-                        <tr>
-                          <th>月份</th>
-                          <th style="text-align:right;">單月營收 (M)</th>
-                          <th style="text-align:right;">月增 MoM</th>
-                          <th style="text-align:right;">年增 YoY</th>
-                          <th style="text-align:right;">累計 YoY</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${m12Desc.map((m) => `
-                          <tr>
-                            <td class="font-mono" style="font-weight:700;">${m.ym || m.month}</td>
-                            <td class="font-mono" style="text-align:right;">${fmtNum(m.revM, 0)}</td>
-                            <td class="font-mono ${pctToneClass(m.mom)}" style="text-align:right;">${fmtSignedPct(m.mom, 1)}</td>
-                            <td class="font-mono ${pctToneClass(m.yoy)}" style="text-align:right; font-weight:700;">${fmtSignedPct(m.yoy, 1)}</td>
-                            <td class="font-mono ${pctToneClass(m.cumYoY)}" style="text-align:right;">${fmtSignedPct(m.cumYoY, 1)}</td>
-                          </tr>
-                        `).join('')}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ` : ''}
+              ${this._renderFinancialReportBlock(stock, q8, q8Desc, m36, m12Desc)}
             `}
+            ${this.twModalTab === 'fairvalue' ? `<div style="margin-top:12px;">${this._renderTargetPriceBlock(stock, target1Y)}</div>` : ''}
           </div>
         </div>
       </div>
