@@ -421,3 +421,28 @@ test('GoodStockUI renders unified TW modal across all 5 tabs cleanly and splits 
   assert.equal(ui.usSopInspectCode, 'NVDA');
   assert.equal(ui.twSopInspectCode, null);
 });
+
+test('AI calibrated sopParams directly control official TW runFourStepSop and US runUsSop filtering', () => {
+  // TW: raising bullishMinScore to 3.8 narrows official runFourStepSop results vs default 3.0
+  const twDefault = GoodStockCore.runFourStepSop({}, { style: 'golden', limit: 100 });
+  const twStrict = GoodStockCore.runFourStepSop({}, { style: 'golden', sopParams: { bullishMinScore: 3.8 }, limit: 100 });
+  assert.ok(twStrict.items.length <= twDefault.items.length);
+
+  // US: evaluateStock respects minAvgScoreOverride & minDeltaOverride
+  const mockUs = {
+    code: 'TESTSOP',
+    name: 'Test SOP',
+    sector: 'Technology',
+    price: 100,
+    marketCapB: 50,
+    rsRating: 85,
+    aboveMa200: true,
+    aboveMa50: true,
+    distMa50Pct: 2,
+    finHealth: { avgScore: 3.7, prevAvgScore: 3.7, deltaYoY: 0.0, healthColor: 'GREEN', dims: { cap: 4 } }
+  };
+  const evDefault = UsGoodStockCore.evaluateStock(mockUs, 'compounder');
+  const evStrict = UsGoodStockCore.evaluateStock(mockUs, 'compounder', null, { minAvgScoreOverride: 4.0 });
+  assert.equal(evDefault.sop.passStep2, true);
+  assert.equal(evStrict.sop.passStep2, false);
+});

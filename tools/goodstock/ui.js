@@ -4090,7 +4090,9 @@ export class GoodStockUI {
           regime: trial.parsed.regime,
           rationale: trial.parsed.rationale
         });
-        if (showToast) showToast(`✅ 已套用 ${mkt === 'US' ? '美股' : '台股'} AI 校準參數（隨時可一鍵恢復預設）`);
+        this.sopCalTrial[mkt] = null;
+        this.sopCalPanelOpen[mkt] = false;
+        if (showToast) showToast(`✅ 已正式套用至 ${mkt === 'US' ? '美股' : '台股'} 選股 SOP，候選清單已更新（隨時可一鍵恢復預設）`);
         rerender();
       });
     });
@@ -4786,8 +4788,7 @@ export class GoodStockUI {
     const draft = this.sopCalDraftText?.[mkt] || '';
     const listTab = this.sopCalListTab?.[mkt] || 'bullish';
 
-    const previewTargetParams = trial?.parsed?.params || activeCal?.params || null;
-    const preview = trial?.preview || (isOpen && previewTargetParams ? core.previewSopFilteredStocks(previewTargetParams, { limit: 30 }) : null);
+    const preview = trial?.preview || null;
     const compare = trial?.compare || (isOpen && activeCal ? core.compareSopParams(activeCal.params, { horizon: this.tmHorizon }) : null);
 
     const fmtRate = (v) => (isFiniteNum(v) ? `${fmtFixed(v, 1)}%` : '—');
@@ -4839,7 +4840,7 @@ export class GoodStockUI {
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             <span style="font-size:12.5px; font-weight:700;">🤖 ${mktLabel} AI 參數校準與預覽清單</span>
             ${activeCal
-              ? `<span class="pill pill-emerald" style="font-size:11px;">已套用 AI 參數${activeCal.regime ? ` · ${activeCal.regime}` : ''}</span>`
+              ? `<span class="pill pill-emerald" style="font-size:11px;">✅ AI 參數已正式套用於下方選股清單${activeCal.regime ? ` · ${activeCal.regime}` : ''}</span>`
               : '<span class="pill" style="font-size:11px;">使用預設固定參數</span>'}
           </div>
           <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">

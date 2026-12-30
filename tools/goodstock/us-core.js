@@ -739,11 +739,15 @@ export const UsGoodStockCore = {
     const baseAvgPts = avgScore !== null ? clamp((avgScore / 5.0) * 28, 0, 28) : 12;
     const healthBonus = healthColor === 'GREEN' ? 8 : (healthColor === 'YELLOW' ? 4 : 0);
 
+    const minAvgFloor = opts.minAvgScoreOverride != null ? Number(opts.minAvgScoreOverride) : cfg.minAvgScore;
+    const minDeltaFloor = opts.minDeltaOverride != null ? Number(opts.minDeltaOverride) : null;
+
     if (styleKey === 'compounder') {
       const capBonus = dCap !== null ? clamp((dCap / 5.0) * 9, 0, 9) : 3;
       rawFund45 = clamp(baseAvgPts + healthBonus + capBonus, 0, 45);
       passStep2 = passStep1 &&
-        (avgScore !== null && avgScore >= cfg.minAvgScore) &&
+        (avgScore !== null && avgScore >= minAvgFloor) &&
+        (minDeltaFloor === null || (deltaYoY !== null && deltaYoY >= minDeltaFloor)) &&
         (healthColor === 'GREEN' || (healthColor === 'YELLOW' && avgScore >= 3.8)) &&
         (dCap === null || dCap >= 3.0);
     } else if (styleKey === 'improving') {
@@ -980,14 +984,25 @@ export const UsGoodStockCore = {
     let step2Fundamental = 0;
     let step3TrendRs = 0;
 
+    const activeCal = this.getActiveSopCalibration();
+    const calParams = options.sopParams ? normalizeSopParams('US', options.sopParams).params : (activeCal?.params || null);
+    const effectiveExcludeRed = options.excludeRed !== undefined
+      ? options.excludeRed !== false
+      : (calParams ? Boolean(calParams.treatRedAsBearish) : true);
+    const effectiveHealthFilter = (healthFilter === 'ALL' && calParams?.requireGreenForBullish)
+      ? 'GREEN'
+      : healthFilter;
+
     const evaluated = [];
     for (const s of rawStocks) {
       if (sectorFilter !== 'ALL' && s.sector !== sectorFilter) continue;
       const ev = this.evaluateStock(s, styleKey, refDate, {
-        excludeRed,
+        excludeRed: effectiveExcludeRed,
+        minAvgScoreOverride: calParams ? calParams.bullishMinScore : null,
+        minDeltaOverride: (calParams && calParams.bullishMinDelta > -0.5) ? calParams.bullishMinDelta : null,
         fairValueOverrides: fairValueOverridesMap ? fairValueOverridesMap[s.code] : undefined
       });
-      if (healthFilter !== 'ALL' && ev.sop.healthColor !== healthFilter) continue;
+      if (effectiveHealthFilter !== 'ALL' && ev.sop.healthColor !== effectiveHealthFilter) continue;
       if (onlyImproving && !ev.sop.isImproving) continue;
       if (minStars > 0 && (!ev.fairValueModel?.applicable || (ev.fairValueModel.stars || 0) < minStars)) continue;
 

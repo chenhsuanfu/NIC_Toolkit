@@ -1690,16 +1690,19 @@ export const GoodStockCore = {
   /**
    * 4-Step Winning Stock SOP Funnel (Fundamental x Momentum x Institutional Chip x TW Fair Value)
    */
-  runFourStepSop(state, { style = 'golden', requireMomentum = false, onlyUndervalued = false, minStars = 0, fairValueOverridesMap = null, limit = 20 } = {}) {
+  runFourStepSop(state, { style = 'golden', requireMomentum = false, onlyUndervalued = false, minStars = 0, fairValueOverridesMap = null, sopParams = null, limit = 20 } = {}) {
     const universe = this.getEnrichedUniverse(state);
     const baseline = this.getUniverseBaselinePeriods(state);
     const starFloor = Number(minStars) > 0 ? Number(minStars) : (onlyUndervalued ? 4 : 0);
+    const activeCal = this.getActiveSopCalibration();
+    const calParams = sopParams ? normalizeSopParams('TW', sopParams).params : (activeCal?.params || null);
 
     // Step 2: Fundamental Quality & Catalyst Pool (strictly filter out landmine stocks)
     const step2Pool = [];
     for (const s of universe) {
       if (!s.price || s.price <= 0) continue;
       const avg = s.sixEval?.current?.avgScore;
+      const dQoQ = s.sixEval?.deltaQoQ;
       const hitCount = s.landmines?.hitCount ?? 0;
       if (hitCount > 0) continue; // Zero-landmine guardrail
 
@@ -1710,13 +1713,19 @@ export const GoodStockCore = {
       const hasGrowthCatalyst = hasRevHigh || hasOpHigh || hasEpsHigh || hasStrongArrow;
 
       if (style === 'golden') {
-        if (avg === null || avg < 3.0) continue;
+        const minScore = calParams ? calParams.bullishMinScore : 3.0;
+        if (avg === null || avg < minScore) continue;
+        if (calParams && calParams.bullishMinDelta > -0.5 && (dQoQ === null || dQoQ === undefined || dQoQ < calParams.bullishMinDelta)) continue;
         if (!hasGrowthCatalyst) continue;
       } else if (style === 'inflection') {
-        const dQoQ = s.sixEval?.deltaQoQ ?? 0;
-        if (!(s.isInflection || (avg !== null && avg >= 2.8 && dQoQ >= 0.3))) continue;
+        const minScore = calParams ? Math.max(2.0, round2(calParams.bullishMinScore - 0.2)) : 2.8;
+        const minDelta = calParams && calParams.bullishMinDelta > -0.5 ? Math.max(0.1, calParams.bullishMinDelta) : 0.3;
+        const qDelta = dQoQ ?? 0;
+        if (!(s.isInflection || (avg !== null && avg >= minScore && qDelta >= minDelta))) continue;
       } else if (style === 'defensive') {
-        if (avg === null || avg < 3.2) continue;
+        const minScore = calParams ? calParams.bullishMinScore : 3.2;
+        if (avg === null || avg < minScore) continue;
+        if (calParams && calParams.bullishMinDelta > -0.5 && (dQoQ === null || dQoQ === undefined || dQoQ < calParams.bullishMinDelta)) continue;
         if (s.latestOpMargin < 10) continue;
         if (s.pe !== null && s.pe > 22) continue;
       }
