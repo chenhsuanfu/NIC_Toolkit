@@ -376,3 +376,48 @@ test('previewSopFilteredStocks shows added/kept/removed stock diffs and UI rende
   assert.ok(html.includes('AAA'));
   assert.ok(html.includes('確認套用至 美股 SOP'));
 });
+
+test('GoodStockUI renders unified TW modal across all 5 tabs cleanly and splits TW/US market views', async () => {
+  const { GoodStockUI } = await import('../tools/goodstock/ui.js');
+  const ui = new GoodStockUI();
+
+  const sampleTw = {
+    code: '2330',
+    name: '台積電',
+    industry: '半導體業',
+    price: 1000,
+    pe: 22,
+    peBands: [15, 20, 25],
+    quarters: [
+      { q: '2024Q2', revM: 600000, opMargin: 42, eps: 9.5, revYoY: 32, netProfitYoY: 36, invTurnover: 5, fcfM: 120000 },
+      { q: '2024Q3', revM: 650000, opMargin: 45, eps: 10.5, revYoY: 35, netProfitYoY: 40, invTurnover: 5.2, fcfM: 150000 },
+      { q: '2024Q4', revM: 700000, opMargin: 47, eps: 12.0, revYoY: 38, netProfitYoY: 45, invTurnover: 5.4, fcfM: 180000 },
+      { q: '2025Q1', revM: 720000, opMargin: 48, eps: 12.5, revYoY: 40, netProfitYoY: 48, invTurnover: 5.5, fcfM: 190000 }
+    ],
+    monthlyRevenues: [
+      { ym: '2025-01', revM: 250000, mom: 5, yoy: 35, cumYoY: 35 },
+      { ym: '2025-02', revM: 260000, mom: 4, yoy: 38, cumYoY: 36 }
+    ],
+    eventBacktest: [
+      { period: '2025Q1', announceDate: '2025-05-15', priceAtT0: 900, priceT60: 1050, retT60: 16.7 }
+    ]
+  };
+
+  for (const tab of ['fairvalue', 'ai_cal', 'six', 'timemachine', 'financials']) {
+    ui.twModalTab = tab;
+    const modalHtml = ui._renderTwSopInspectModal(sampleTw, ['2330']);
+    assert.ok(modalHtml.includes('tw-sop-modal-dialog'), `Tab ${tab} should render modal`);
+    assert.ok(!modalHtml.includes('↗ 完整健診頁'), 'Should not render redundant full-page jump button');
+  }
+
+  // openStockInfo routes TW codes to unified TW modal and US tickers to US market modal
+  ui.openStockInfo('2330', 'health');
+  assert.equal(ui.marketTab, 'TW');
+  assert.equal(ui.twSopInspectCode, '2330');
+  assert.equal(ui.twModalTab, 'six');
+
+  ui.openStockInfo('NVDA');
+  assert.equal(ui.marketTab, 'US');
+  assert.equal(ui.usSopInspectCode, 'NVDA');
+  assert.equal(ui.twSopInspectCode, null);
+});

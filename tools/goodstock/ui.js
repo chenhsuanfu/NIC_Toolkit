@@ -45,7 +45,8 @@ const fmtInt = (n) => {
 
 export class GoodStockUI {
   constructor() {
-    this.mainTab = 'screener'; // 'screener' | 'stock_info' | 'pk'
+    this.marketTab = 'TW'; // 'TW' | 'US'
+    this.mainTab = 'screener'; // 'screener' | 'pk'
     this.screenerMode = 'sop_guide'; // 'sop_guide' | 'us_sop' | 'six_indicators' | 'strong' | 'financial' | 'trend' | 'newhigh'
     this.selectedCode = '2330';
     this.infoSection = 'all'; // 'all' | 'report' | 'health' | 'timemachine' | 'target1y' | 'target3y'
@@ -274,16 +275,24 @@ export class GoodStockUI {
     const isTw = /\.TW[O]?$/i.test(raw) || /^\d+[A-Za-z]?$/.test(raw);
     if (!isTw && /^[A-Za-z][A-Za-z0-9.\-]*$/.test(raw)) {
       const sym = raw.toUpperCase().replace(/\./g, '-');
+      this.marketTab = 'US';
       this.mainTab = 'screener';
       this.screenerMode = 'us_sop';
+      this.twSopInspectCode = null;
       this.usSopInspectCode = sym;
       this.usDetailTab = 'fairvalue';
       return;
     }
-    const clean = raw.replace(/\.TW[O]?$/i, '').trim();
-    this.selectedCode = clean || '2330';
-    this.mainTab = 'stock_info';
-    this.infoSection = subView || 'all';
+    const clean = raw.replace(/\.TW[O]?$/i, '').trim() || '2330';
+    this.marketTab = 'TW';
+    this.selectedCode = clean;
+    this.usSopInspectCode = null;
+    this.twSopInspectCode = clean;
+    if (subView === 'health') this.twModalTab = 'six';
+    else if (subView === 'timemachine') this.twModalTab = 'timemachine';
+    else if (subView === 'report') this.twModalTab = 'financials';
+    else if (subView === 'ai_cal') this.twModalTab = 'ai_cal';
+    else this.twModalTab = 'fairvalue';
     this.customPeBands = null;
     this._pushRecentCode(this.selectedCode);
   }
@@ -381,91 +390,102 @@ export class GoodStockUI {
       ? `⏳ 財報 ${this.syncFinProgress.done}/${this.syncFinProgress.total}`
       : (this.isSyncingAllPrices ? '⏳ 同步股價...' : `資料更新 ${this.showMaintenancePanel ? '▴' : '▾'}`);
 
+    const isUsMarket = this.marketTab === 'US' || this.screenerMode === 'us_sop';
+    const activeTwModalStock = (!isUsMarket && this.twSopInspectCode)
+      ? (universe.find((s) => String(s.code) === String(this.twSopInspectCode)) || null)
+      : null;
+
     container.innerHTML = `
-      <!-- Clean Compact Top Toolbar (Maintenance actions folded for mobile ergonomics) -->
-      <div class="action-toolbar" style="margin-bottom:${this.showMaintenancePanel ? '8px' : '14px'};">
+      <!-- Top Market Split Bar (TW / US strictly separated) -->
+      <div class="action-toolbar" style="margin-bottom:${!isUsMarket && this.showMaintenancePanel ? '8px' : '14px'};">
         <div class="action-toolbar-group">
-          <button class="btn ${this.mainTab === 'screener' ? 'btn-primary' : 'btn-ghost'}" data-gs-main="screener">
-            ① 選股功能
+          <button class="btn ${!isUsMarket ? 'btn-primary' : 'btn-ghost'}" data-gs-market="TW">
+            🇹🇼 台股市場
           </button>
-          <button class="btn ${this.mainTab === 'stock_info' ? 'btn-primary' : 'btn-ghost'}" data-gs-main="stock_info">
-            ② 股票資訊 (${this.selectedCode})
-          </button>
-          <button class="btn ${this.mainTab === 'pk' ? 'btn-primary' : 'btn-ghost'}" data-gs-main="pk">
-            ③ 雙股PK (${this.pkCodeA} vs ${this.pkCodeB})
+          <button class="btn ${isUsMarket ? 'btn-primary' : 'btn-ghost'}" data-gs-market="US">
+            🇺🇸 美股市場
           </button>
         </div>
 
         <div class="action-toolbar-group">
-          <input type="search" class="form-control font-mono" id="gs-quick-jump-input" placeholder="代號/名稱 (如 3037)" style="width:142px; padding:5px 9px;" />
+          <input type="search" class="form-control font-mono" id="gs-quick-jump-input" placeholder="${isUsMarket ? '美股代號 (如 NVDA)' : '代號/名稱 (如 2330)'}" style="width:152px; padding:5px 9px;" />
           <button class="btn btn-ghost btn-sm" id="btn-gs-quick-jump">查詢</button>
-          <button class="btn ${this.showMaintenancePanel || isBusySync ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-gs-toggle-maint" aria-expanded="${this.showMaintenancePanel ? 'true' : 'false'}">
-            ${maintLabel}
-          </button>
+          ${!isUsMarket ? `
+            <button class="btn ${this.showMaintenancePanel || isBusySync ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-gs-toggle-maint" aria-expanded="${this.showMaintenancePanel ? 'true' : 'false'}">
+              ${maintLabel}
+            </button>
+          ` : ''}
         </div>
       </div>
 
-      <div class="gs-maintenance-panel" id="gs-maintenance-panel" ${this.showMaintenancePanel ? '' : 'hidden'} style="margin-bottom:14px;">
-        <span class="text-muted" style="font-size:12px; font-weight:600;">資料維護與即時同步：</span>
-        <button class="btn ${this.isSyncingAllFinancials ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-gs-sync-all-financials" ${this.isSyncingAllFinancials ? 'disabled' : ''}>
-          ${this.isSyncingAllFinancials && this.syncFinProgress
-            ? `同步財報 (${this.syncFinProgress.done}/${this.syncFinProgress.total})`
-            : `同步真實財報 (${syncedLiveCount}/${universe.length})`}
-        </button>
-        <button class="btn btn-ghost btn-sm" id="btn-gs-sync-all-prices" ${this.isSyncingAllPrices ? 'disabled' : ''}>
-          ${this.isSyncingAllPrices ? '同步中...' : `同步最新股價 (${universe.length}檔)`}
-        </button>
-        <a class="btn btn-ghost btn-sm" href="https://github.com/chenhsuanfu/NIC_Toolkit/actions/workflows/update-goodstock-universe.yml" target="_blank" rel="noopener" title="前往 GitHub Actions 立即觸發上市＋上櫃全市場抓取">
-          ⚡ 觸發全市場更新
-        </a>
-        <button class="btn btn-ghost btn-sm" id="btn-gs-reload-universe" title="重新讀取最新 tw-universe-index.json">
-          🔄 重載全市場索引
-        </button>
-      </div>
+      ${!isUsMarket ? `
+        <div class="gs-maintenance-panel" id="gs-maintenance-panel" ${this.showMaintenancePanel ? '' : 'hidden'} style="margin-bottom:14px;">
+          <span class="text-muted" style="font-size:12px; font-weight:600;">台股資料維護與即時同步：</span>
+          <button class="btn ${this.isSyncingAllFinancials ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-gs-sync-all-financials" ${this.isSyncingAllFinancials ? 'disabled' : ''}>
+            ${this.isSyncingAllFinancials && this.syncFinProgress
+              ? `同步財報 (${this.syncFinProgress.done}/${this.syncFinProgress.total})`
+              : `同步真實財報 (${syncedLiveCount}/${universe.length})`}
+          </button>
+          <button class="btn btn-ghost btn-sm" id="btn-gs-sync-all-prices" ${this.isSyncingAllPrices ? 'disabled' : ''}>
+            ${this.isSyncingAllPrices ? '同步中...' : `同步最新股價 (${universe.length}檔)`}
+          </button>
+          <a class="btn btn-ghost btn-sm" href="https://github.com/chenhsuanfu/NIC_Toolkit/actions/workflows/update-goodstock-universe.yml" target="_blank" rel="noopener" title="前往 GitHub Actions 立即觸發上市＋上櫃全市場抓取">
+            ⚡ 觸發全市場更新
+          </a>
+          <button class="btn btn-ghost btn-sm" id="btn-gs-reload-universe" title="重新讀取最新 tw-universe-index.json">
+            🔄 重載全市場索引
+          </button>
+        </div>
+      ` : ''}
 
       <div id="goodstock-main-body">
-        ${this.mainTab === 'screener' ? this._renderScreenerMain(state, universe, industries) : ''}
-        ${this.mainTab === 'stock_info' ? this._renderStockInfoMain(state, universe) : ''}
-        ${this.mainTab === 'pk' ? this._renderPkMain(state, universe) : ''}
+        ${isUsMarket
+          ? this._renderUsSopScreener(state)
+          : this._renderTwMarketMain(state, universe, industries)}
       </div>
+
+      ${activeTwModalStock ? this._renderTwSopInspectModal(activeTwModalStock, this._twModalNavCodes || []) : ''}
     `;
 
     this._bindEvents(container, state, store, showToast);
   }
 
-  _renderScreenerMain(state, universe, industries) {
+  _renderTwMarketMain(state, universe, industries) {
+    const isPk = this.mainTab === 'pk';
+    const mode = this.screenerMode === 'us_sop' ? 'sop_guide' : this.screenerMode;
     return `
       <div class="sub-tabs">
-        <button class="sub-tab ${this.screenerMode === 'sop_guide' ? 'active' : ''}" data-gs-screen="sop_guide">
+        <button class="sub-tab ${!isPk && mode === 'sop_guide' ? 'active' : ''}" data-gs-screen="sop_guide">
           🎯 四步選股 SOP
         </button>
-        <button class="sub-tab ${this.screenerMode === 'us_sop' ? 'active' : ''}" data-gs-screen="us_sop">
-          🇺🇸 美股選股 SOP
+        <button class="sub-tab ${!isPk && mode === 'six_indicators' ? 'active' : ''}" data-gs-screen="six_indicators">
+          六大指標選股
         </button>
-        <button class="sub-tab ${this.screenerMode === 'six_indicators' ? 'active' : ''}" data-gs-screen="six_indicators">
-          六大指標選股 (含前月/前季比較)
-        </button>
-        <button class="sub-tab ${this.screenerMode === 'strong' ? 'active' : ''}" data-gs-screen="strong">
+        <button class="sub-tab ${!isPk && mode === 'strong' ? 'active' : ''}" data-gs-screen="strong">
           近期強勢股
         </button>
-        <button class="sub-tab ${this.screenerMode === 'financial' ? 'active' : ''}" data-gs-screen="financial">
+        <button class="sub-tab ${!isPk && mode === 'financial' ? 'active' : ''}" data-gs-screen="financial">
           財務選股 (雙箭頭)
         </button>
-        <button class="sub-tab ${this.screenerMode === 'trend' ? 'active' : ''}" data-gs-screen="trend">
+        <button class="sub-tab ${!isPk && mode === 'trend' ? 'active' : ''}" data-gs-screen="trend">
           趨勢選股
         </button>
-        <button class="sub-tab ${this.screenerMode === 'newhigh' ? 'active' : ''}" data-gs-screen="newhigh">
+        <button class="sub-tab ${!isPk && mode === 'newhigh' ? 'active' : ''}" data-gs-screen="newhigh">
           創新高選股
+        </button>
+        <button class="sub-tab ${isPk ? 'active' : ''}" data-gs-main="pk">
+          ⚔️ 雙股 PK (${this.pkCodeA} vs ${this.pkCodeB})
         </button>
       </div>
 
-      ${this.screenerMode === 'sop_guide' ? this._renderSopGuideScreener(state) : ''}
-      ${this.screenerMode === 'us_sop' ? this._renderUsSopScreener(state) : ''}
-      ${this.screenerMode === 'six_indicators' ? this._renderSixIndicatorsScreener(state, industries, universe) : ''}
-      ${this.screenerMode === 'strong' ? this._renderStrongScreener(state) : ''}
-      ${this.screenerMode === 'financial' ? this._renderFinancialScreener(state, industries) : ''}
-      ${this.screenerMode === 'trend' ? this._renderTrendScreener(state) : ''}
-      ${this.screenerMode === 'newhigh' ? this._renderNewHighScreener(state) : ''}
+      ${isPk ? this._renderPkMain(state, universe) : `
+        ${mode === 'sop_guide' ? this._renderSopGuideScreener(state) : ''}
+        ${mode === 'six_indicators' ? this._renderSixIndicatorsScreener(state, industries, universe) : ''}
+        ${mode === 'strong' ? this._renderStrongScreener(state) : ''}
+        ${mode === 'financial' ? this._renderFinancialScreener(state, industries) : ''}
+        ${mode === 'trend' ? this._renderTrendScreener(state) : ''}
+        ${mode === 'newhigh' ? this._renderNewHighScreener(state) : ''}
+      `}
     `;
   }
 
@@ -1588,9 +1608,9 @@ export class GoodStockUI {
     const m12Desc = [...m36].slice(-12).reverse();
     const { peBands, fromFvPe, savedPe } = this._getTargetPeBandsForStock(stock);
     const target1Y = GoodStockCore.estimateTargetPrices(stock, { horizon: 1, peBands });
-    const landmines = stock.landmines || GoodStockCore.evaluateLandmines(stock);
+    const landmines = stock.landmines || GoodStockCore.checkSevenLandmines(stock);
     const sixEval = stock.sixEval || GoodStockCore.evaluateSixIndicatorsWithHistory(stock);
-    const growth = GoodStockCore.evaluateGrowthAnalysis(stock);
+    const growth = GoodStockCore.computeGrowthAnalysis(stock);
 
     return `
       <div id="tw-sop-modal-backdrop" style="position:fixed; inset:0; z-index:9999; background:rgba(2,6,23,0.78); display:flex; align-items:flex-start; justify-content:center; padding:calc(64px + env(safe-area-inset-top, 0px)) 12px calc(18px + env(safe-area-inset-bottom, 0px)) 12px;">
@@ -1776,7 +1796,6 @@ export class GoodStockUI {
       ${this._renderAiSopCalibrationBlock('TW')}
 
       <!-- Step 4 Actionable Candidate List -->
-      ${inspectedTw ? this._renderTwSopInspectModal(inspectedTw, sop.items.map((x) => x.code)) : ''}
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div>
@@ -2640,23 +2659,23 @@ export class GoodStockUI {
             <tbody>
               <tr>
                 <td style="font-weight:700;">營收年增率</td>
-                ${q8Desc.map((q) => `<td class="font-mono ${q.revYoY >= 0 ? 'text-emerald' : 'text-rose'}" style="text-align:right;">${q.revYoY >= 0 ? '+' : ''}${q.revYoY.toFixed(2)}%</td>`).join('')}
+                ${q8Desc.map((q) => `<td class="font-mono ${pctToneClass(q.revYoY)}" style="text-align:right;">${fmtSignedPct(q.revYoY, 2)}</td>`).join('')}
               </tr>
               <tr>
                 <td style="font-weight:700;">營業利益率</td>
-                ${q8Desc.map((q) => `<td class="font-mono" style="text-align:right; font-weight:700;">${q.opMargin.toFixed(2)}%</td>`).join('')}
+                ${q8Desc.map((q) => `<td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(q.opMargin, 2, '%')}</td>`).join('')}
               </tr>
               <tr>
                 <td style="font-weight:700;">淨利率(歸母)</td>
-                ${q8Desc.map((q) => `<td class="font-mono" style="text-align:right;">${q.netMargin.toFixed(2)}%</td>`).join('')}
+                ${q8Desc.map((q) => `<td class="font-mono" style="text-align:right;">${fmtFixed(q.netMargin, 2, '%')}</td>`).join('')}
               </tr>
               <tr>
                 <td style="font-weight:700;">EPS (元)</td>
-                ${q8Desc.map((q) => `<td class="font-mono" style="text-align:right; font-weight:700;">${q.eps.toFixed(2)}</td>`).join('')}
+                ${q8Desc.map((q) => `<td class="font-mono" style="text-align:right; font-weight:700;">${fmtFixed(q.eps, 2)}</td>`).join('')}
               </tr>
               <tr>
                 <td style="font-weight:700;">存貨周轉率</td>
-                ${q8Desc.map((q) => `<td class="font-mono" style="text-align:right;">${q.invTurnover !== null && q.invTurnover !== undefined ? q.invTurnover.toFixed(2) : '-'}</td>`).join('')}
+                ${q8Desc.map((q) => `<td class="font-mono" style="text-align:right;">${isFiniteNum(q.invTurnover) ? Number(q.invTurnover).toFixed(2) : '-'}</td>`).join('')}
               </tr>
               <tr>
                 <td style="font-weight:700;">自由現金流量(百萬)</td>
@@ -3217,8 +3236,25 @@ export class GoodStockUI {
   _bindEvents(container, state, store, showToast) {
     const rerender = () => this.render(container, store.getState(), store, showToast);
 
+    container.querySelectorAll('[data-gs-market]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mkt = btn.getAttribute('data-gs-market') === 'US' ? 'US' : 'TW';
+        this.marketTab = mkt;
+        if (mkt === 'US') {
+          this.twSopInspectCode = null;
+          this.mainTab = 'screener';
+          this.screenerMode = 'us_sop';
+        } else {
+          this.usSopInspectCode = null;
+          if (this.screenerMode === 'us_sop') this.screenerMode = 'sop_guide';
+        }
+        rerender();
+      });
+    });
+
     container.querySelectorAll('[data-gs-main]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.marketTab = 'TW';
         this.mainTab = btn.getAttribute('data-gs-main');
         rerender();
       });
@@ -3226,7 +3262,10 @@ export class GoodStockUI {
 
     container.querySelectorAll('[data-gs-screen]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.screenerMode = btn.getAttribute('data-gs-screen');
+        const mode = btn.getAttribute('data-gs-screen');
+        this.mainTab = 'screener';
+        this.screenerMode = mode;
+        this.marketTab = mode === 'us_sop' ? 'US' : 'TW';
         rerender();
       });
     });

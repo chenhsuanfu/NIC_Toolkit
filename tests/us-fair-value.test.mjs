@@ -272,7 +272,8 @@ test('Batch evaluation on real 503-stock us-universe-index.json runs fast with z
     assert.equal(routeUi.usDetailTab, 'fairvalue');
 
     routeUi.openStockInfo('2330.TW');
-    assert.equal(routeUi.mainTab, 'stock_info');
+    assert.equal(routeUi.marketTab, 'TW');
+    assert.equal(routeUi.twSopInspectCode, '2330');
     assert.equal(routeUi.selectedCode, '2330');
   } finally {
     UsGoodStockCore.clearUniverseIndex();
