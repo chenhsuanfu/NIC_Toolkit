@@ -404,6 +404,7 @@ export function buildUsAiValuationPrompt(stock, overrides = {}) {
       growthRatePct: a.growthRatePct ?? 10,
       discountRatePct: a.discountRatePct ?? 9.5,
       aiRemark: '一句話總結合理價區間與護城河定位（例如：AI估 $260-$300 · 寬護城河）',
+      aiSummary: '2~3 句綜合總結：整合公允價、護城河與四象限理由，分別給出空手者與持股者的具體結論。',
       buyReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
       avoidReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
       sellReasons: ['（最多 3 條；找不到紮實理由可填 []）'],

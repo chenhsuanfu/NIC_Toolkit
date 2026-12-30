@@ -5141,12 +5141,13 @@ export class GoodStockUI {
     const draft = this.stockAiJsonDraft?.[key] || '';
     const errMsg = this.stockAiJsonError?.[key] || '';
     const ov = isUs ? (this.usFvOverrides?.[stock.code] || null) : (this.twFvOverrides?.[stock.code] || null);
-    const reasonKeySet = new Set(['buyReasons', 'avoidReasons', 'sellReasons', 'holdReasons']);
+    const reasonKeySet = new Set(['buyReasons', 'avoidReasons', 'sellReasons', 'holdReasons', 'aiSummary']);
     const paramEntries = ov ? Object.entries(ov).filter(([k]) => !reasonKeySet.has(k)) : [];
     const hasCustom = Boolean(ov && Object.keys(ov).length > 0);
     const activeSummary = paramEntries.length > 0
       ? paramEntries.map(([k, v]) => `${k}=${v}`).join(' · ')
       : '目前使用系統自動推估參數';
+    const summaryText = ov?.aiSummary || ov?.aiRemark || '';
     const hasAnyReasons = Boolean(ov && ['buyReasons', 'avoidReasons', 'sellReasons', 'holdReasons'].some((k) => Array.isArray(ov[k])));
     const renderReasonBox = (title, items, accentColor) => {
       const list = Array.isArray(items) ? items : [];
@@ -5164,18 +5165,28 @@ export class GoodStockUI {
       <div style="display:flex; flex-direction:column; gap:12px; margin-top:4px;">
         ${this._renderAiValuationSection(mkt, stock)}
 
-        ${hasAnyReasons ? `
-          <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border-color);">
-            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
-              <strong style="font-size:12.5px;">⚖️ AI 個股買賣決策評估（2×2 四象限・最多各 3 條）</strong>
-              <span class="text-muted" style="font-size:11px;">空手看買入／不買 · 持股看賣出／續抱</span>
-            </div>
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px;">
-              ${renderReasonBox('🟢 買入理由', ov.buyReasons, 'var(--accent-emerald, #10b981)')}
-              ${renderReasonBox('🔴 不買理由', ov.avoidReasons, 'var(--accent-rose, #f43f5e)')}
-              ${renderReasonBox('🟠 賣出／減碼理由', ov.sellReasons, 'var(--accent-amber, #f59e0b)')}
-              ${renderReasonBox('🔵 不賣／續抱理由', ov.holdReasons, 'var(--accent-blue, #3b82f6)')}
-            </div>
+        ${(summaryText || hasAnyReasons) ? `
+          <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border-color); display:flex; flex-direction:column; gap:10px;">
+            ${summaryText ? `
+              <div style="padding:10px 12px; border-radius:8px; background:rgba(59,130,246,0.08); border:1px solid rgba(59,130,246,0.32);">
+                <div style="font-size:12.5px; font-weight:700; color:var(--accent-blue); margin-bottom:4px;">🧭 AI 綜合總結</div>
+                <div style="font-size:12.5px; line-height:1.6;">${escAttr(summaryText)}</div>
+              </div>
+            ` : ''}
+            ${hasAnyReasons ? `
+              <div>
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                  <strong style="font-size:12.5px;">⚖️ AI 個股買賣決策評估（2×2 四象限・最多各 3 條）</strong>
+                  <span class="text-muted" style="font-size:11px;">空手看買入／不買 · 持股看賣出／續抱</span>
+                </div>
+                <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px;">
+                  ${renderReasonBox('🟢 買入理由', ov.buyReasons, 'var(--accent-emerald, #10b981)')}
+                  ${renderReasonBox('🔴 不買理由', ov.avoidReasons, 'var(--accent-rose, #f43f5e)')}
+                  ${renderReasonBox('🟠 賣出／減碼理由', ov.sellReasons, 'var(--accent-amber, #f59e0b)')}
+                  ${renderReasonBox('🔵 不賣／續抱理由', ov.holdReasons, 'var(--accent-blue, #3b82f6)')}
+                </div>
+              </div>
+            ` : ''}
           </div>
         ` : ''}
 

@@ -1455,6 +1455,14 @@ export function parseAiStockValuationResponse(rawText, expectedMarket = 'TW', ex
     appliedKeys.push('aiRemark');
   }
 
+  const aiSummary = typeof src.aiSummary === 'string'
+    ? src.aiSummary.trim().slice(0, 400)
+    : (typeof src.summary === 'string' ? src.summary.trim().slice(0, 400) : '');
+  if (aiSummary && !/^2~3\s*句綜合總結/.test(aiSummary)) {
+    overrides.aiSummary = aiSummary;
+    appliedKeys.push('aiSummary');
+  }
+
   // Optional 2x2 Decision Reasons (each 0..3 items; empty arrays preserved cleanly, never forced)
   const normReasons = (val) => {
     if (!Array.isArray(val)) return null;

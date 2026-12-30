@@ -216,6 +216,7 @@ test('Single-stock 2x2 decision reasons (buy/avoid/sell/hold): allows empty arra
     growthRatePct: 22,
     discountRatePct: 9.5,
     aiRemark: 'AI 算力龍頭',
+    aiSummary: '空手者建議等拉回 20MA 附近再分批；已持有者基本面仍強，可續抱並以 20MA 作為移動停利。',
     buyReasons: ['資料中心營收高速成長', 'CUDA 生態系寬護城河', '自由現金流強勁', '第四條應自動截斷'],
     avoidReasons: [], // empty array allowed!
     sellReasons: ['估值已反映未來兩年高成長'],
@@ -223,6 +224,7 @@ test('Single-stock 2x2 decision reasons (buy/avoid/sell/hold): allows empty arra
   }), 'US', 'NVDA');
 
   assert.equal(parsed.ok, true);
+  assert.ok(parsed.overrides.aiSummary.includes('空手者建議'));
   assert.equal(parsed.overrides.buyReasons.length, 3);
   assert.deepEqual(parsed.overrides.avoidReasons, []);
   assert.deepEqual(parsed.overrides.sellReasons, ['估值已反映未來兩年高成長']);

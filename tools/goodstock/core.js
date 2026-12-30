@@ -1750,6 +1750,7 @@ export const GoodStockCore = {
         peBands: Array.isArray(stock.peBands) && stock.peBands.length === 3 ? stock.peBands : [12, 16, 20],
         forecastYoY: null,
         aiRemark: '一句話總結合理價區間與週期位階（例如：AI估 $190-$225 · 擴張期）',
+        aiSummary: '2~3 句綜合總結：整合公允價、產業週期與四象限理由，分別給出空手者與持股者的具體結論。',
         buyReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
         avoidReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
         sellReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
