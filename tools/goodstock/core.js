@@ -1678,12 +1678,22 @@ export const GoodStockCore = {
       ``,
       `請用繁體中文簡潔回答：`,
       `1. 目前該公司處於產業週期的哪個階段（擴張 / 高峰 / 衰退 / 谷底轉折）？是否可能有資本支出或景氣高點低 PE 陷阱？`,
-      `2. 請直接提供可作為下期財報長期標準的「4 項建議估值參數（請給單一建議數值，方便直接輸入工具儲存）」：`,
-      `   - 合理 PE (倍)：`,
-      `   - 合理 PB (倍)：`,
-      `   - 前 5 年成長率 (%)：`,
-      `   - 折現率 WACC (%)：`,
-      `3. 未來 6~12 個月最關鍵的 2 個上行催化劑與 2 個最大風險。`
+      `2. 未來 6~12 個月最關鍵的 2 個上行催化劑與 2 個最大風險。`,
+      `3. 最後請嚴格附上以下 JSON 程式碼區塊（系統會自動讀取並更新工具內所有估值與目標價參數，無需手動輸入；不適用欄位可填 null）：`,
+      ``,
+      '```json',
+      JSON.stringify({
+        market: 'TW',
+        code: String(stock.code || ''),
+        fairPe: fv.assumptions?.fairPe ?? 15,
+        fairPb: fv.assumptions?.fairPb ?? null,
+        growthRatePct: fv.assumptions?.growthRatePct ?? 10,
+        discountRatePct: fv.assumptions?.discountRatePct ?? 9.5,
+        peBands: Array.isArray(stock.peBands) && stock.peBands.length === 3 ? stock.peBands : [12, 16, 20],
+        forecastYoY: null,
+        aiRemark: '一句話總結合理價區間與週期位階（例如：AI估 $190-$225 · 擴張期）'
+      }, null, 2),
+      '```'
     ].filter(Boolean).join('\n');
   },
 

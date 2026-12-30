@@ -1366,3 +1366,112 @@ export function previewSopFilteredStocks(stocks, candidateParams = {}, opts = {}
     bearishList: bearishAll.slice(0, limit)
   };
 }
+
+/**
+ * Parse AI per-stock valuation JSON response for TW or US and clamp parameters to safe bounds.
+ * Supports markdown ```json blocks, raw JSON, or prose-wrapped JSON.
+ */
+export function parseAiStockValuationResponse(rawText, expectedMarket = 'TW', expectedCode = null) {
+  const mkt = String(expectedMarket || 'TW').toUpperCase() === 'US' ? 'US' : 'TW';
+  const obj = extractJsonObject(rawText);
+  if (!obj) {
+    return { ok: false, error: '無法從貼上內容解析出有效的 JSON 物件，請確認包含完整的大括號 `{ ... }`。' };
+  }
+
+  if (obj.market && String(obj.market).toUpperCase() !== mkt) {
+    return {
+      ok: false,
+      error: `市場不符：AI 回覆標記為 ${String(obj.market).toUpperCase()}，但目前檢視的是 ${mkt} 標的。`
+    };
+  }
+
+  const normCode = expectedCode ? String(expectedCode).trim().toUpperCase() : null;
+  const objCode = obj.code ? String(obj.code).trim().toUpperCase() : null;
+  if (normCode && objCode && objCode !== normCode) {
+    return {
+      ok: false,
+      error: `代號不符：AI 回覆標的為 ${objCode}，但目前開啟的是 ${normCode}（避免誤套用至錯誤個股）。`
+    };
+  }
+
+  const src = (obj.params && typeof obj.params === 'object' && !Array.isArray(obj.params))
+    ? { ...obj, ...obj.params }
+    : obj;
+
+  const overrides = {};
+  const clampedFields = [];
+  const appliedKeys = [];
+
+  const applyNum = (key, min, max, target = overrides) => {
+    const raw = toFinite(src[key]);
+    if (raw === null) return null;
+    const clamped = round2(clamp(raw, min, max));
+    if (clamped !== round2(raw)) {
+      clampedFields.push({ field: key, requested: raw, applied: clamped, min, max });
+    }
+    target[key] = clamped;
+    appliedKeys.push(key);
+    return clamped;
+  };
+
+  let peBands = null;
+  let forecastYoY = null;
+
+  if (mkt === 'US') {
+    if (src.moat) {
+      const m = String(src.moat).trim().toUpperCase();
+      if (['WIDE', 'NARROW', 'NONE'].includes(m)) {
+        overrides.moat = m;
+        appliedKeys.push('moat');
+      }
+    }
+    applyNum('growthRatePct', -10, 35);
+    applyNum('discountRatePct', 5.5, 16.0);
+  } else {
+    applyNum('fairPe', 1, 80);
+    applyNum('fairPb', 0.2, 15);
+    applyNum('growthRatePct', -10, 25);
+    applyNum('discountRatePct', 6.0, 15.0);
+
+    if (Array.isArray(src.peBands) && src.peBands.length === 3) {
+      const nums = src.peBands.map((v) => toFinite(v));
+      if (nums.every((v) => v !== null && v > 0)) {
+        peBands = nums.map((v) => round2(clamp(v, 1, 100))).sort((a, b) => a - b);
+        appliedKeys.push('peBands');
+      }
+    }
+    const rawYoY = toFinite(src.forecastYoY);
+    if (rawYoY !== null) {
+      forecastYoY = round2(clamp(rawYoY, -50, 200));
+      appliedKeys.push('forecastYoY');
+    }
+  }
+
+  const remark = typeof src.aiRemark === 'string'
+    ? src.aiRemark.trim().slice(0, 180)
+    : (typeof src.rationale === 'string' ? src.rationale.trim().slice(0, 180) : '');
+  if (remark) {
+    overrides.aiRemark = remark;
+    appliedKeys.push('aiRemark');
+  }
+
+  if (appliedKeys.length === 0) {
+    return {
+      ok: false,
+      error: mkt === 'US'
+        ? 'JSON 中未找到有效的美股估值參數（如 moat / growthRatePct / discountRatePct / aiRemark）。'
+        : 'JSON 中未找到有效的台股估值參數（如 fairPe / fairPb / growthRatePct / discountRatePct / peBands / aiRemark）。'
+    };
+  }
+
+  return {
+    ok: true,
+    market: mkt,
+    code: normCode || objCode || '',
+    overrides,
+    peBands,
+    forecastYoY,
+    clampedFields,
+    appliedKeys
+  };
+}

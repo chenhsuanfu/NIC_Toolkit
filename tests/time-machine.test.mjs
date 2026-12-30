@@ -14,7 +14,8 @@ import {
   compareSopParams,
   buildSopCalibrationPrompt,
   parseAiSopCalibrationResponse,
-  previewSopFilteredStocks
+  previewSopFilteredStocks,
+  parseAiStockValuationResponse
 } from '../tools/goodstock/time-machine.js';
 import { GoodStockCore } from '../tools/goodstock/core.js';
 import { UsGoodStockCore } from '../tools/goodstock/us-core.js';
@@ -445,4 +446,33 @@ test('AI calibrated sopParams directly control official TW runFourStepSop and US
   const evStrict = UsGoodStockCore.evaluateStock(mockUs, 'compounder', null, { minAvgScoreOverride: 4.0 });
   assert.equal(evDefault.sop.passStep2, true);
   assert.equal(evStrict.sop.passStep2, false);
+});
+
+test('parseAiStockValuationResponse parses TW/US AI valuation JSON, enforces bounds, and rejects code mismatch', () => {
+  const twReply = [
+    '綜合產業週期與獲利動能，建議參數如下：',
+    '```json',
+    '{"market":"TW","code":"2330","fairPe":22,"fairPb":5.5,"growthRatePct":18,"discountRatePct":9.0,"peBands":[16,22,28],"forecastYoY":25,"aiRemark":"AI估 $1100-$1350 · 擴張期"}',
+    '```'
+  ].join('\n');
+  const twRes = parseAiStockValuationResponse(twReply, 'TW', '2330');
+  assert.equal(twRes.ok, true);
+  assert.equal(twRes.overrides.fairPe, 22);
+  assert.equal(twRes.overrides.fairPb, 5.5);
+  assert.deepEqual(twRes.peBands, [16, 22, 28]);
+  assert.equal(twRes.forecastYoY, 25);
+  assert.ok(twRes.overrides.aiRemark.includes('擴張期'));
+
+  // Code mismatch rejected cleanly
+  const mismatch = parseAiStockValuationResponse(twReply, 'TW', '2317');
+  assert.equal(mismatch.ok, false);
+  assert.ok(mismatch.error.includes('代號不符'));
+
+  // US out-of-bounds clamped cleanly
+  const usRes = parseAiStockValuationResponse('{"market":"US","code":"NVDA","moat":"WIDE","growthRatePct":80,"discountRatePct":2.0,"aiRemark":"寬護城河"}', 'US', 'NVDA');
+  assert.equal(usRes.ok, true);
+  assert.equal(usRes.overrides.moat, 'WIDE');
+  assert.equal(usRes.overrides.growthRatePct, 35); // clamped max
+  assert.equal(usRes.overrides.discountRatePct, 5.5); // clamped min
+  assert.equal(usRes.clampedFields.length, 2);
 });

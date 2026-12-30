@@ -260,8 +260,13 @@ test('Batch evaluation on real 503-stock us-universe-index.json runs fast with z
     assert.ok(container.innerHTML.includes('type="number"'));
     assert.ok(container.innerHTML.includes('id="us-fv-wacc"'));
     assert.ok(container.innerHTML.includes('id="btn-us-fv-save"'));
+
+    // Dedicated first tab (ai_cal) renders AI prompt copy, Gemini diagnose, and JSON auto-apply
+    ui.usDetailTab = 'ai_cal';
+    ui.render(container, { stock: { overview: [], watchlist: [] } }, { getState: () => ({ stock: { overview: [], watchlist: [] } }) });
     assert.ok(container.innerHTML.includes('data-ai-copy-prompt="US:AAPL"'));
     assert.ok(container.innerHTML.includes('data-ai-run-val="US:AAPL"'));
+    assert.ok(container.innerHTML.includes('data-stock-ai-json-apply="US:AAPL"'));
 
     // openStockInfo routes US tickers to US SOP modal and TW tickers to TW stock_info
     const routeUi = new GoodStockUI();

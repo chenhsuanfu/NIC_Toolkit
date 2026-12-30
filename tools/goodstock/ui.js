@@ -1,7 +1,7 @@
 import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
 import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorningstarFairValue, buildUsAiValuationPrompt } from './us-core.js';
-import { HORIZON_OPTIONS } from './time-machine.js';
+import { HORIZON_OPTIONS, parseAiStockValuationResponse } from './time-machine.js';
 import { GasApiClient } from '../../core/api-client.js';
 
 const escAttr = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -59,6 +59,8 @@ export class GoodStockUI {
     this.sopCalTrial = { TW: null, US: null };
     this.sopCalError = { TW: '', US: '' };
     this.sopCalListTab = { TW: 'bullish', US: 'bullish' };
+    this.stockAiJsonDraft = {};
+    this.stockAiJsonError = {};
     this.usDetailTab = 'health'; // 'health' | 'timemachine'
     this.twRevCutoffByCode = {};
     this.twRevForecastYoYByCode = {};
@@ -1035,41 +1037,43 @@ export class GoodStockUI {
         </div>
 
         ${fv.applicable ? `
-          <div style="padding:12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(255,255,255,0.02));">
-            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; margin-bottom:10px; gap:8px;">
-              <strong style="font-size:12.5px;">🎛️ 自訂估值參數（直接輸入並儲存）</strong>
-              <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
-                <button type="button" class="btn btn-primary btn-sm" id="btn-us-fv-save" data-us-fv-code="${stock.code}">💾 儲存並套用</button>
-                ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-us-fv-reset" data-us-fv-code="${stock.code}">↺ 恢復自動推估</button>` : '<span class="text-muted" style="font-size:11px;">目前為自動推估</span>'}
+          <details style="padding:10px 12px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(255,255,255,0.02));">
+            <summary style="cursor:pointer; font-size:12px; font-weight:700; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <span>⚙️ 進階手動微調（推薦在「🤖 AI 估值校準」貼上 JSON 自動填參）</span>
+              <span class="pill ${hasCustom ? 'pill-emerald' : ''}" style="font-size:11px;">${hasCustom ? '已套用自訂/AI 參數' : '目前為自動推估'}</span>
+            </summary>
+            <div style="margin-top:10px;">
+              <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:10px;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-us-fv-save" data-us-fv-code="${stock.code}">💾 儲存手動微調</button>
+                ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-us-fv-reset" data-us-fv-code="${stock.code}">↺ 恢復自動推估</button>` : ''}
+              </div>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(165px, 1fr)); gap:10px; font-size:12px;">
+                <label style="display:flex; flex-direction:column; gap:4px;">
+                  <span>護城河等級（決定衰退期）</span>
+                  <select class="form-select" id="us-fv-moat" data-us-fv-code="${stock.code}">
+                    ${Object.values(MOAT_META).map((m) => `<option value="${m.key}" ${a.moat === m.key ? 'selected' : ''}>${m.label} (${m.fadeYears}年)</option>`).join('')}
+                  </select>
+                </label>
+                <label style="display:flex; flex-direction:column; gap:4px;">
+                  <span>前 5 年 FCF 年成長率 (%)</span>
+                  <input type="number" class="form-input font-mono" id="us-fv-growth" data-us-fv-code="${stock.code}" inputmode="decimal" min="-10" max="35" step="0.1" value="${a.growthRatePct ?? 10}" />
+                </label>
+                <label style="display:flex; flex-direction:column; gap:4px;">
+                  <span>折現率 WACC (%)</span>
+                  <input type="number" class="form-input font-mono" id="us-fv-wacc" data-us-fv-code="${stock.code}" inputmode="decimal" min="5.5" max="16.0" step="0.1" value="${a.discountRatePct ?? 9.5}" />
+                </label>
+                <label style="display:flex; flex-direction:column; gap:4px; grid-column:1 / -1;">
+                  <span>📝 AI 公允價備註 (Remark，純參考不影響公式)</span>
+                  <input type="text" class="form-input" id="us-fv-remark" data-us-fv-code="${stock.code}" placeholder="例如：AI估 $260-$300 · 本業$80+題材$310" value="${escAttr(ov.aiRemark || '')}" />
+                </label>
               </div>
             </div>
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(165px, 1fr)); gap:10px; font-size:12px;">
-              <label style="display:flex; flex-direction:column; gap:4px;">
-                <span>護城河等級（決定衰退期）</span>
-                <select class="form-select" id="us-fv-moat" data-us-fv-code="${stock.code}">
-                  ${Object.values(MOAT_META).map((m) => `<option value="${m.key}" ${a.moat === m.key ? 'selected' : ''}>${m.label} (${m.fadeYears}年)</option>`).join('')}
-                </select>
-              </label>
-              <label style="display:flex; flex-direction:column; gap:4px;">
-                <span>前 5 年 FCF 年成長率 (%)</span>
-                <input type="number" class="form-input font-mono" id="us-fv-growth" data-us-fv-code="${stock.code}" inputmode="decimal" min="-10" max="35" step="0.1" value="${a.growthRatePct ?? 10}" />
-              </label>
-              <label style="display:flex; flex-direction:column; gap:4px;">
-                <span>折現率 WACC (%)</span>
-                <input type="number" class="form-input font-mono" id="us-fv-wacc" data-us-fv-code="${stock.code}" inputmode="decimal" min="5.5" max="16.0" step="0.1" value="${a.discountRatePct ?? 9.5}" />
-              </label>
-              <label style="display:flex; flex-direction:column; gap:4px; grid-column:1 / -1;">
-                <span>📝 AI 公允價備註 (Remark，純參考不影響公式)</span>
-                <input type="text" class="form-input" id="us-fv-remark" data-us-fv-code="${stock.code}" placeholder="例如：AI估 $260-$300 · 本業$80+題材$310" value="${escAttr(ov.aiRemark || '')}" />
-              </label>
-            </div>
-          </div>
+          </details>
         ` : `
           <div style="padding:10px 12px; border-radius:8px; border:1px dashed var(--border-color); font-size:12px;">
             此標的因產業特性或缺少前瞻數據而不適用公允價模型；系統已自動改用 <strong>Fwd PE (${fmtFixed(stock.forwardPe, 1)}) / PEG (${fmtFixed(stock.pegRatio, 2)})</strong> 給予估值分（${dims.fairValue ?? 0}/25）。
           </div>
         `}
-        ${this._renderAiValuationSection('US', stock)}
       </div>
     `;
   }
@@ -1121,7 +1125,7 @@ export class GoodStockUI {
 
           <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
           <div class="sub-tabs" style="margin:0 0 10px 0;">
-            <button type="button" class="sub-tab ${this.usDetailTab === 'ai_cal' ? 'active' : ''}" data-us-detail-tab="ai_cal">🤖 AI 校準</button>
+            <button type="button" class="sub-tab ${this.usDetailTab === 'ai_cal' ? 'active' : ''}" data-us-detail-tab="ai_cal">🤖 AI 估值校準</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'health' ? 'active' : ''}" data-us-detail-tab="health">📊 五維體質</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'fairvalue' ? 'active' : ''}" data-us-detail-tab="fairvalue">💎 公允價模型</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'timemachine' ? 'active' : ''}" data-us-detail-tab="timemachine">⏳ 時光機驗證</button>
@@ -1634,8 +1638,8 @@ export class GoodStockUI {
           </div>
           <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
             <div class="sub-tabs" style="margin:0 0 10px 0;">
+              <button type="button" class="sub-tab ${this.twModalTab === 'ai_cal' ? 'active' : ''}" data-tw-modal-tab="ai_cal">🤖 AI 估值校準</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'fairvalue' ? 'active' : ''}" data-tw-modal-tab="fairvalue">💎 公允價與目標價</button>
-              <button type="button" class="sub-tab ${this.twModalTab === 'ai_cal' ? 'active' : ''}" data-tw-modal-tab="ai_cal">🤖 AI 校準</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'six' ? 'active' : ''}" data-tw-modal-tab="six">📊 完整財務健診</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'timemachine' ? 'active' : ''}" data-tw-modal-tab="timemachine">⏳ 時光機驗證</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'financials' ? 'active' : ''}" data-tw-modal-tab="financials">📈 財報與月營收</button>
@@ -2340,39 +2344,41 @@ export class GoodStockUI {
         ${ov.aiRemark ? `<div style="margin-top:6px; padding:5px 8px; border-radius:6px; background:rgba(59,130,246,0.12); color:var(--accent-blue); font-size:11.5px;"><strong>📝 AI 公允價備註：</strong>${escAttr(ov.aiRemark)}</div>` : ''}
         ${cycleBanner}
         ${fv.applicable ? `
-          <div style="margin-top:8px; padding:10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(255,255,255,0.02));">
-            <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
-              <strong style="font-size:12px;">🎛️ 自訂估值參數（直接輸入並儲存）</strong>
-              <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center;">
-                <button type="button" class="btn btn-primary btn-sm" id="btn-tw-fv-save" data-tw-fv-code="${stock.code}">💾 儲存並套用</button>
-                ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-tw-fv-reset" data-tw-fv-code="${stock.code}">↺ 恢復自動推估</button>` : '<span class="text-muted" style="font-size:11px;">目前為自動推估</span>'}
+          <details style="margin-top:8px; padding:10px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-elevated, rgba(255,255,255,0.02));">
+            <summary style="cursor:pointer; font-size:12px; font-weight:700; display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <span>⚙️ 進階手動微調（推薦在「🤖 AI 估值校準」貼上 JSON 自動填參）</span>
+              <span class="pill ${hasCustom ? 'pill-emerald' : ''}" style="font-size:11px;">${hasCustom ? '已套用自訂/AI 參數' : '目前為自動推估'}</span>
+            </summary>
+            <div style="margin-top:8px;">
+              <div style="display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:8px;">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-tw-fv-save" data-tw-fv-code="${stock.code}">💾 儲存手動微調</button>
+                ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" id="btn-tw-fv-reset" data-tw-fv-code="${stock.code}">↺ 恢復自動推估</button>` : ''}
+              </div>
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:8px; font-size:11.5px;">
+                <label style="display:flex; flex-direction:column; gap:3px;">
+                  <span>合理 PE (倍)</span>
+                  <input type="number" class="form-input font-mono" id="tw-fv-pe" data-tw-fv-code="${stock.code}" inputmode="decimal" min="1" max="80" step="0.5" placeholder="選填" value="${a.fairPe ?? ''}" />
+                </label>
+                <label style="display:flex; flex-direction:column; gap:3px;">
+                  <span>合理 PB (倍)</span>
+                  <input type="number" class="form-input font-mono" id="tw-fv-pb" data-tw-fv-code="${stock.code}" inputmode="decimal" min="0.2" max="15" step="0.05" placeholder="選填" value="${a.fairPb ?? ''}" />
+                </label>
+                <label style="display:flex; flex-direction:column; gap:3px;">
+                  <span>前 5 年成長率 (%)</span>
+                  <input type="number" class="form-input font-mono" id="tw-fv-growth" data-tw-fv-code="${stock.code}" inputmode="decimal" min="-10" max="25" step="0.5" placeholder="選填" value="${a.growthRatePct ?? ''}" />
+                </label>
+                <label style="display:flex; flex-direction:column; gap:3px;">
+                  <span>折現率 WACC (%)</span>
+                  <input type="number" class="form-input font-mono" id="tw-fv-wacc" data-tw-fv-code="${stock.code}" inputmode="decimal" min="6.0" max="15.0" step="0.1" placeholder="選填" value="${a.discountRatePct ?? ''}" />
+                </label>
+                <label style="display:flex; flex-direction:column; gap:3px; grid-column:1 / -1;">
+                  <span>📝 AI 公允價備註 (Remark，純參考不影響公式)</span>
+                  <input type="text" class="form-input" id="tw-fv-remark" data-tw-fv-code="${stock.code}" placeholder="例如：AI估 $190-$225（中位數 $208）" value="${escAttr(ov.aiRemark || '')}" />
+                </label>
               </div>
             </div>
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(135px, 1fr)); gap:8px; font-size:11.5px;">
-              <label style="display:flex; flex-direction:column; gap:3px;">
-                <span>合理 PE (倍)</span>
-                <input type="number" class="form-input font-mono" id="tw-fv-pe" data-tw-fv-code="${stock.code}" inputmode="decimal" min="1" max="80" step="0.5" placeholder="選填" value="${a.fairPe ?? ''}" />
-              </label>
-              <label style="display:flex; flex-direction:column; gap:3px;">
-                <span>合理 PB (倍)</span>
-                <input type="number" class="form-input font-mono" id="tw-fv-pb" data-tw-fv-code="${stock.code}" inputmode="decimal" min="0.2" max="15" step="0.05" placeholder="選填" value="${a.fairPb ?? ''}" />
-              </label>
-              <label style="display:flex; flex-direction:column; gap:3px;">
-                <span>前 5 年成長率 (%)</span>
-                <input type="number" class="form-input font-mono" id="tw-fv-growth" data-tw-fv-code="${stock.code}" inputmode="decimal" min="-10" max="25" step="0.5" placeholder="選填" value="${a.growthRatePct ?? ''}" />
-              </label>
-              <label style="display:flex; flex-direction:column; gap:3px;">
-                <span>折現率 WACC (%)</span>
-                <input type="number" class="form-input font-mono" id="tw-fv-wacc" data-tw-fv-code="${stock.code}" inputmode="decimal" min="6.0" max="15.0" step="0.1" placeholder="選填" value="${a.discountRatePct ?? ''}" />
-              </label>
-              <label style="display:flex; flex-direction:column; gap:3px; grid-column:1 / -1;">
-                <span>📝 AI 公允價備註 (Remark，純參考不影響公式)</span>
-                <input type="text" class="form-input" id="tw-fv-remark" data-tw-fv-code="${stock.code}" placeholder="例如：AI估 $190-$225（中位數 $208）" value="${escAttr(ov.aiRemark || '')}" />
-              </label>
-            </div>
-          </div>
+          </details>
         ` : ''}
-        ${this._renderAiValuationSection('TW', stock)}
       </div>
     `;
   }
@@ -4118,6 +4124,71 @@ export class GoodStockUI {
       });
     });
 
+    // ✨ Per-stock AI Valuation JSON auto-apply controls (TW / US)
+    container.querySelectorAll('[data-stock-ai-json-input]').forEach((ta) => {
+      ta.addEventListener('input', () => {
+        const key = ta.getAttribute('data-stock-ai-json-input');
+        if (key) this.stockAiJsonDraft[key] = ta.value;
+      });
+    });
+
+    container.querySelectorAll('[data-stock-ai-json-apply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-stock-ai-json-apply') || '';
+        const [mktRaw, code] = key.split(':');
+        const mkt = mktRaw === 'US' ? 'US' : 'TW';
+        const ta = container.querySelector(`[data-stock-ai-json-input="${key}"]`);
+        const raw = ta ? ta.value : (this.stockAiJsonDraft[key] || '');
+        this.stockAiJsonDraft[key] = raw;
+
+        const parsed = parseAiStockValuationResponse(raw, mkt, code);
+        if (!parsed.ok) {
+          this.stockAiJsonError[key] = parsed.error || 'JSON 解析失敗';
+          rerender();
+          return;
+        }
+        this.stockAiJsonError[key] = '';
+        if (mkt === 'US') {
+          this.usFvOverrides[code] = { ...(this.usFvOverrides[code] || {}), ...parsed.overrides };
+          this._saveUsFvOverrides();
+        } else {
+          this.twFvOverrides[code] = { ...(this.twFvOverrides[code] || {}), ...parsed.overrides };
+          this._saveTwFvOverrides();
+          if (Array.isArray(parsed.peBands) && parsed.peBands.length === 3) {
+            this.customPeBands = parsed.peBands;
+          }
+          if (parsed.forecastYoY !== null) {
+            this.twRevForecastYoYByCode[code] = parsed.forecastYoY;
+          }
+        }
+        this.stockAiJsonDraft[key] = '';
+        if (showToast) {
+          const clampNote = parsed.clampedFields.length ? `（${parsed.clampedFields.length} 欄已夾限）` : '';
+          showToast(`✅ 已自動套用 ${code} AI 估值參數：${parsed.appliedKeys.join(', ')}${clampNote}`);
+        }
+        rerender();
+      });
+    });
+
+    container.querySelectorAll('[data-stock-ai-json-reset]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-stock-ai-json-reset') || '';
+        const [mktRaw, code] = key.split(':');
+        if (mktRaw === 'US') {
+          delete this.usFvOverrides[code];
+          this._saveUsFvOverrides();
+        } else {
+          delete this.twFvOverrides[code];
+          this._saveTwFvOverrides();
+          this.customPeBands = null;
+          delete this.twRevForecastYoYByCode[code];
+        }
+        this.stockAiJsonError[key] = '';
+        if (showToast) showToast(`↺ 已恢復 ${code} 系統自動推估參數`);
+        rerender();
+      });
+    });
+
     // TW Monthly Revenue Time Machine controls
     const revCutoffSel = container.querySelector('#tm-tw-rev-cutoff');
     if (revCutoffSel) {
@@ -4753,22 +4824,41 @@ export class GoodStockUI {
   }
 
   /**
-   * 🤖 Dedicated per-stock AI Calibration & Valuation Tab inside TW/US Stock Modals
+   * 🤖 Dedicated per-stock AI Valuation Calibration Tab (First tab in TW/US Modals)
+   * Single source of truth: Copy Prompt -> Paste AI JSON -> Auto-update all valuation params!
    */
   _renderStockAiCalibrationTab(stock, market = 'TW') {
     if (!stock) return '';
-    const isUs = market === 'US';
-    const sopAcc = isUs
-      ? UsGoodStockCore.getSopAccuracy(stock, { horizon: this.tmHorizon })
-      : GoodStockCore.getSopAccuracy(stock, { horizon: this.tmHorizon });
-    const marketAcc = isUs
-      ? UsGoodStockCore.getMarketSopAccuracy({ horizon: this.tmHorizon })
-      : GoodStockCore.getMarketSopAccuracy({ horizon: this.tmHorizon });
+    const mkt = market === 'US' ? 'US' : 'TW';
+    const isUs = mkt === 'US';
+    const key = `${mkt}:${stock.code}`;
+    const draft = this.stockAiJsonDraft?.[key] || '';
+    const errMsg = this.stockAiJsonError?.[key] || '';
+    const ov = isUs ? (this.usFvOverrides?.[stock.code] || null) : (this.twFvOverrides?.[stock.code] || null);
+    const hasCustom = Boolean(ov && Object.keys(ov).length > 0);
+    const activeSummary = hasCustom
+      ? Object.entries(ov).map(([k, v]) => `${k}=${v}`).join(' · ')
+      : '目前使用系統自動推估參數';
+
     return `
-      <div style="display:flex; flex-direction:column; gap:10px; margin-top:4px;">
-        ${typeof this._renderAiValuationCard === 'function' ? this._renderAiValuationCard(isUs ? 'US' : 'TW', stock.code) : ''}
-        ${this._renderSopAccuracySummary(sopAcc, marketAcc, isUs)}
-        ${this._renderAiSopCalibrationBlock(isUs ? 'US' : 'TW')}
+      <div style="display:flex; flex-direction:column; gap:12px; margin-top:4px;">
+        ${this._renderAiValuationSection(mkt, stock)}
+
+        <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid ${hasCustom ? 'rgba(16,185,129,0.45)' : 'var(--border-color)'};">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+            <strong style="font-size:12.5px;">✨ 貼上 AI 回覆 JSON → 自動修改本檔所有估值參數</strong>
+            <span class="pill ${hasCustom ? 'pill-emerald' : ''}" style="font-size:11px;">${hasCustom ? '✅ 已套用 AI / 自訂參數' : '系統預設推估'}</span>
+          </div>
+          <div class="text-muted" style="font-size:11.5px; margin-bottom:6px;">
+            現行參數：${activeSummary}
+          </div>
+          <textarea data-stock-ai-json-input="${key}" rows="5" placeholder='${isUs ? '將 AI 回覆整段或 JSON 貼於此處（自動套用 moat / growthRatePct / discountRatePct / aiRemark）...' : '將 AI 回覆整段或 JSON 貼於此處（自動套用 fairPe / fairPb / growthRatePct / discountRatePct / peBands / forecastYoY / aiRemark）...'}' style="width:100%; font-family:var(--font-mono, monospace); font-size:12px; padding:8px; border-radius:8px; border:1px solid var(--border-color); background:var(--bg-card); color:var(--text-main); resize:vertical;">${draft.replace(/</g, '&lt;')}</textarea>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:8px;">
+            <button type="button" class="btn btn-primary btn-sm" data-stock-ai-json-apply="${key}">✨ 解析並自動套用參數</button>
+            ${hasCustom ? `<button type="button" class="btn btn-ghost btn-sm" data-stock-ai-json-reset="${key}">↺ 恢復系統自動推估</button>` : ''}
+          </div>
+          ${errMsg ? `<div style="margin-top:8px; padding:8px 10px; border-radius:6px; background:rgba(244,63,94,0.12); color:var(--accent-rose, #f43f5e); font-size:12px;">⚠️ ${errMsg}</div>` : ''}
+        </div>
       </div>
     `;
   }
