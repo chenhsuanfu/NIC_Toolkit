@@ -1846,47 +1846,6 @@ export class GoodStockUI {
 
             ${this.twModalTab === 'fairvalue' ? `
               ${this._renderTwFairValueBanner(stock)}
-              ${target1Y?.lines?.length ? `
-                <div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
-                  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
-                    <strong style="font-size:12px;">🎯 1 年期目標價區間（TTM EPS $${fmtFixed(target1Y.ttmEps, 2)}）</strong>
-                    ${fromFvPe ? `<span class="pill pill-blue" style="font-size:10.5px;">✨ 已套用自訂合理 PE (${savedPe}x)</span>` : ''}
-                  </div>
-                  <div class="table-wrap">
-                    <table class="data-table" style="font-size:11.5px;">
-                      <thead>
-                        <tr>
-                          <th>本益比 (PE)</th>
-                          <th style="text-align:right;">悲觀價</th>
-                          <th style="text-align:right;">中性價</th>
-                          <th style="text-align:right;">樂觀價</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        ${(() => {
-                          const byPe = new Map();
-                          for (const ln of target1Y.lines) {
-                            const peKey = ln.pe;
-                            if (!byPe.has(peKey)) byPe.set(peKey, { pe: peKey, pessimistic: null, neutral: null, optimistic: null });
-                            const row = byPe.get(peKey);
-                            if (ln.scenario === '悲觀') row.pessimistic = ln.targetPrice;
-                            else if (ln.scenario === '中性') row.neutral = ln.targetPrice;
-                            else if (ln.scenario === '樂觀') row.optimistic = ln.targetPrice;
-                          }
-                          return Array.from(byPe.values()).map((row) => `
-                            <tr>
-                              <td class="font-mono" style="font-weight:700;">${row.pe}x</td>
-                              <td class="font-mono" style="text-align:right;">$${fmtNum(row.pessimistic, 1)}</td>
-                              <td class="font-mono" style="text-align:right; font-weight:700; color:var(--accent-blue);">$${fmtNum(row.neutral, 1)}</td>
-                              <td class="font-mono text-emerald" style="text-align:right;">$${fmtNum(row.optimistic, 1)}</td>
-                            </tr>
-                          `).join('');
-                        })()}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              ` : ''}
             ` : this.twModalTab === 'ai_cal' ? `
               ${this._renderStockAiCalibrationTab(stock, 'TW')}
             ` : this.twModalTab === 'dual_engine' ? `
