@@ -8,6 +8,11 @@ import {
   parseCsvText,
   formatDate
 } from './core.js';
+import {
+  renderAiAdvisorPanel,
+  bindAiAdvisorPanel,
+  getAdvisorHistory
+} from '../../core/ai-advisor.js';
 
 const fmtInt = (n) => {
   const v = Number(n);
@@ -53,6 +58,7 @@ export class TwseRadarUI {
     this.gridScanResult = null;
     this.selectedFactorKey = null;
     this._csvLoadedAttempted = false;
+    this.aiAdvisorState = { scope: 'radar', open: true, maskAmounts: true, draft: '', error: '', activeReport: null };
   }
 
   getViewSnapshot() {
@@ -61,7 +67,8 @@ export class TwseRadarUI {
       radar: '雷達圖',
       calendar: `${this.selectedYear || ''} 日曆`.trim(),
       audit: '回測複盤',
-      settings: '雷達設定'
+      settings: '雷達設定',
+      ai_advisor: 'AI 健檢'
     };
     return {
       label: labels[this.activeTab] || 'TWSE 雷達',
@@ -198,6 +205,9 @@ export class TwseRadarUI {
         <button type="button" class="tab-btn ${this.activeTab === 'settings' ? 'active' : ''}" data-radar-tab="settings">
           ⚙️ 參數設定
         </button>
+        <button type="button" class="tab-btn ${this.activeTab === 'ai_advisor' ? 'active' : ''}" data-radar-tab="ai_advisor">
+          🤖 AI 健檢與調參
+        </button>
       </div>
 
       <div id="twse-radar-tab-content">
@@ -206,6 +216,7 @@ export class TwseRadarUI {
         ${this.activeTab === 'calendar' ? this._renderCalendarTab(rawData, res, years, todayStr) : ''}
         ${this.activeTab === 'audit' ? this._renderAuditTab(rawData, res.meta, params, res) : ''}
         ${this.activeTab === 'settings' ? this._renderSettingsTab(params, finmindToken, res.meta) : ''}
+        ${this.activeTab === 'ai_advisor' ? renderAiAdvisorPanel(this.aiAdvisorState, 'radar', { currentRadarParams: params }) : ''}
       </div>
     `;
 
@@ -1256,6 +1267,50 @@ export class TwseRadarUI {
         this.render(container, state, store, showToast);
       });
     });
+
+    // AI Advisor & AI Radar Parameter Calibration
+    bindAiAdvisorPanel(container, this.aiAdvisorState, {
+      state,
+      defaultScope: 'radar',
+      getRadarMetrics: () => {
+        const latestSummary = buildLatestSummary(rawData, params, res.meta, res);
+        return {
+          asOfDate: latestSummary?.date || null,
+          sampleDays: rawData.length,
+          latestDirective: {
+            score: latestSummary?.score,
+            level: latestSummary?.level,
+            actionTitle: latestSummary?.actionTitle,
+            targetPosPct: latestSummary?.targetPos
+          },
+          backtestKpi: res.kpi || null,
+          activeParams: params
+        };
+      },
+      rerender: () => this.render(container, state, store, showToast),
+      showToast
+    });
+
+    const applyAiBtn = container.querySelector('[data-ai-radar-apply]');
+    if (applyAiBtn) {
+      applyAiBtn.addEventListener('click', () => {
+        const activeRep = this.aiAdvisorState.activeReport || getAdvisorHistory('radar')[0];
+        if (!activeRep?.suggestedParams) return;
+        const merged = { ...params, ...activeRep.suggestedParams };
+        TwseRadarCore.saveParams(merged);
+        if (showToast) showToast(`✅ 已套用 AI 建議參數（共 ${Object.keys(activeRep.suggestedParams).length} 項）並重跑回測！`);
+        this.render(container, state, store, showToast);
+      });
+    }
+
+    const resetAiBtn = container.querySelector('[data-ai-radar-reset]');
+    if (resetAiBtn) {
+      resetAiBtn.addEventListener('click', () => {
+        TwseRadarCore.saveParams({ ...DEFAULT_PARAMS });
+        if (showToast) showToast('↩️ 已還原減碼雷達預設參數（推薦組 A）！');
+        this.render(container, state, store, showToast);
+      });
+    }
 
     // Quick range buttons (6M / 1Y / 3Y / ALL)
     container.querySelectorAll('[data-radar-range]').forEach((btn) => {

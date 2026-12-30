@@ -28,14 +28,76 @@ const escHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt
 export const ADVISOR_SCOPES = {
   stock: { key: 'stock', label: '📈 股票庫存健檢', short: '股票庫存' },
   asset: { key: 'asset', label: '🏠 家庭資產診斷', short: '家庭資產' },
-  cfo: { key: 'cfo', label: '🧭 家庭 CFO 整合健檢', short: 'CFO 整合' }
+  cfo: { key: 'cfo', label: '🧭 家庭 CFO 整合健檢', short: 'CFO 整合' },
+  goodstock: { key: 'goodstock', label: '🎯 好股價引擎健檢', short: '好股價' },
+  radar: { key: 'radar', label: '📡 減碼雷達健檢', short: '減碼雷達' }
 };
 
+export const RADAR_PARAM_BOUNDS = {
+  futQ: { min: 5, max: 30, integer: true, desc: '外資期貨淨空單分位門檻 (%)' },
+  futDelta5d: { min: -20000, max: -2000, integer: true, desc: '外資期貨 5 日淨空單急增門檻 (口)' },
+  spotQ: { min: 5, max: 30, integer: true, desc: '外資現貨 5 日賣超分位門檻 (%)' },
+  maLen: { min: 5, max: 60, integer: true, desc: '短中期均線破線週期 (日)' },
+  confirmDays: { min: 1, max: 5, integer: true, desc: '連續破線確認天數' },
+  dropPct: { min: -4.0, max: -0.5, integer: false, desc: '單日長黑跌幅門檻 (%)' },
+  volMult: { min: 1.0, max: 2.0, integer: false, desc: '爆量倍數門檻' },
+  volQ: { min: 60, max: 95, integer: true, desc: '20 日波動率分位警戒 (%)' },
+  maintTh: { min: 140, max: 170, integer: true, desc: '估算融資維持率警戒線 (%)' },
+  retDays: { min: 5, max: 20, integer: true, desc: '短線跌幅觀察天數' },
+  yellowScore: { min: 50, max: 80, integer: true, desc: '黃燈減碼風險分數門檻' },
+  redScore: { min: 65, max: 95, integer: true, desc: '紅燈重砍風險分數門檻' },
+  yellowPos: { min: 30, max: 85, integer: true, desc: '黃燈目標持股水位 (%)' },
+  redPos: { min: 0, max: 55, integer: true, desc: '紅燈目標持股水位 (%)' },
+  reentryDays: { min: 1, max: 10, integer: true, desc: '安全回補確認天數' }
+};
+
+export const RADAR_BOOL_PARAM_KEYS = new Set([
+  'useFutDelta',
+  'useFxConfirm',
+  'useUsFilter',
+  'useOtcSignal',
+  'useMa240Protect',
+  'useOversoldProtect'
+]);
+
+/**
+ * Validate and clamp AI-suggested TWSE Radar parameters against safe bounds.
+ */
+export function sanitizeRadarSuggestedParams(rawParams) {
+  if (!rawParams || typeof rawParams !== 'object' || Array.isArray(rawParams)) return null;
+  const out = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(rawParams)) {
+    if (RADAR_BOOL_PARAM_KEYS.has(k)) {
+      if (typeof v === 'boolean') {
+        out[k] = v;
+        count += 1;
+      }
+      continue;
+    }
+    const spec = RADAR_PARAM_BOUNDS[k];
+    if (!spec) continue;
+    const n = Number(v);
+    if (!Number.isFinite(n)) continue;
+    const clamped = clamp(n, spec.min, spec.max);
+    out[k] = spec.integer ? Math.round(clamped) : round2(clamped);
+    count += 1;
+  }
+  if (count === 0) return null;
+  if (out.yellowScore !== undefined && out.redScore !== undefined && out.redScore < out.yellowScore + 5) {
+    out.redScore = clamp(out.yellowScore + 10, RADAR_PARAM_BOUNDS.redScore.min, RADAR_PARAM_BOUNDS.redScore.max);
+  }
+  if (out.yellowPos !== undefined && out.redPos !== undefined && out.yellowPos < out.redPos + 10) {
+    out.yellowPos = clamp(out.redPos + 20, RADAR_PARAM_BOUNDS.yellowPos.min, RADAR_PARAM_BOUNDS.yellowPos.max);
+  }
+  return out;
+}
+
 export const TOOLKIT_CAPABILITIES_SUMMARY = [
-  '1. 好股價 (goodstock)：台股六大財務指標季報(0-4分)與月營收時光機、美股五維年報體質(0-5分)與類晨星DCF公允價、台美股獨立 SOP 準確度時光機與 AI 參數校準。',
-  '2. 股票庫存 (stock-tracker)：台美股交易明細與持股總覽、市值/未實現/已實現損益、風險類型(核心/衛星/存股等)分布與每日淨值快照。',
+  '1. 好股價 (goodstock)：台股六大財務指標季報(0-4分)與月營收時光機、美股五維年報體質(0-5分)與類晨星DCF公允價、雙引擎策略分流(逆勢左側 vs 順勢右側)、台美股獨立 SOP 準確度時光機與 AI 參數校準。',
+  '2. 股票庫存 (stock-tracker)：台美股交易明細與持股總覽、市值/未實現/已實現損益、好股價體質自動交叉比對與紅燈警示、實質公司歸戶(Entity HHI)與產業曝險儀表板。',
   '3. 家庭資產 (asset-tracker)：多幣別帳戶餘額、儲蓄/保障/台股/美股/不動產資產配置、負債餘額與月還款、日常收支記帳與目標資產進度。',
-  '4. 大盤雷達 (twse-radar)：台股大盤風險溫度計(0-100)與景氣/波動指標。'
+  '4. 大盤雷達 (twse-radar)：台股大盤風險溫度計(0-100)、5大籌碼/波動因子、6大強化濾網、歷史崩盤回測與 AI 參數校準。'
 ];
 
 /**
@@ -242,23 +304,33 @@ export function buildAiAdvisorPrompt(state, opts = {}) {
 
   const includeStock = scope === 'stock' || scope === 'cfo';
   const includeAsset = scope === 'asset' || scope === 'cfo';
+  const includeGoodstock = scope === 'goodstock';
+  const includeRadar = scope === 'radar';
 
   const stockMetrics = includeStock
     ? buildStockPortfolioMetrics(state, { maskAmounts, sopLookup: opts.sopLookup, portfolioIntel: opts.portfolioIntel })
     : null;
   const assetMetrics = includeAsset ? buildAssetHealthMetrics(state, { maskAmounts, efConfig: opts.efConfig }) : null;
+  const goodstockMetrics = includeGoodstock ? (opts.goodstockMetrics || { note: '尚未提供好股價統計摘要' }) : null;
+  const radarMetrics = includeRadar ? (opts.radarMetrics || { note: '尚未提供減碼雷達統計摘要' }) : null;
 
   const roleDesc = scope === 'stock'
     ? '投資組合風控與持股健檢顧問'
     : scope === 'asset'
       ? '家庭財務規劃與資產配置顧問'
-      : '家庭財務長 (Household CFO) 與跨資產風控顧問';
+      : scope === 'goodstock'
+        ? '量化選股系統架構師與好股價 SOP 審計顧問'
+        : scope === 'radar'
+          ? '台股大盤擇時風控與量化參數校準顧問'
+          : '家庭財務長 (Household CFO) 與跨資產風控顧問';
 
   const sections = [
     `你是一位專業、客觀且注重風險控管的「${roleDesc}」，同時熟悉個人理財工具產品設計。請根據以下數據進行深度診斷（評估日：${dateStr}）。`,
-    maskAmounts
-      ? '【隱私模式】已啟用隱私脫敏，僅提供比例、集中度、報酬率與倍數指標（不含真實金額與帳號名），請直接基於結構指標分析。'
-      : '【完整金額模式】以下包含台幣估算金額，請協助做具體的水位與緩衝評估。',
+    (includeStock || includeAsset)
+      ? (maskAmounts
+        ? '【隱私模式】已啟用隱私脫敏，僅提供比例、集中度、報酬率與倍數指標（不含真實金額與帳號名），請直接基於結構指標分析。'
+        : '【完整金額模式】以下包含台幣估算金額，請協助做具體的水位與緩衝評估。')
+      : '【系統量化診斷模式】以下為系統公開市場統計、回測 KPI 與策略參數（不含個人真實資產金額）。',
     ''
   ];
 
@@ -274,16 +346,41 @@ export function buildAiAdvisorPrompt(state, opts = {}) {
     sections.push('');
   }
 
+  if (goodstockMetrics) {
+    sections.push('【好股價選股引擎與雙引擎統計摘要】');
+    sections.push(JSON.stringify(goodstockMetrics, null, 2));
+    sections.push('');
+  }
+
+  if (radarMetrics) {
+    sections.push('【減碼雷達大盤風險溫度計、回測 KPI 與現行參數】');
+    sections.push(JSON.stringify(radarMetrics, null, 2));
+    sections.push('');
+    sections.push('【可校準參數安全邊界（若要建議調整參數，請嚴格落於此範圍內）】');
+    sections.push(JSON.stringify({ numericBounds: RADAR_PARAM_BOUNDS, booleanSwitches: Array.from(RADAR_BOOL_PARAM_KEYS) }, null, 2));
+    sections.push('');
+  }
+
   sections.push('【目前個人理財工具 (NIC_Toolkit) 現有功能】');
   sections.push(...TOOLKIT_CAPABILITIES_SUMMARY);
   sections.push('');
   sections.push('【輸出要求】');
   sections.push('1. 請針對目前數據給出具體、可執行的風險點與調整建議（避免空泛套話）。');
-  sections.push('2. 請額外以產品顧問視角，在 `toolSuggestions` 提出 2~3 個最適合這個使用者結構的工具優化建議（例如缺哪些欄位、該加什麼自動警示或儀表板）。');
-  sections.push('3. 請嚴格輸出以下 JSON 格式（可放在 ```json 程式碼區塊內），以利工具自動渲染報告：');
+  sections.push('2. 請額外以產品顧問視角，在 `toolSuggestions` 提出 2~3 個最適合的工具優化建議（例如缺哪些指標、該加什麼自動警示、回測盲點或介面改進）。');
+  if (includeRadar) {
+    sections.push('3. 若你認為目前減碼雷達參數有優化空間（例如降低誤報、提高崩盤捕捉率或改善報酬回撤比），請在 JSON 中附上 `suggestedParams`（僅列要微調的欄位）與 `paramRationale`（一句話說明調參理由），系統會提供一鍵套用預覽。');
+  }
+  sections.push(`${includeRadar ? '4' : '3'}. 請嚴格輸出以下 JSON 格式（可放在 \`\`\`json 程式碼區塊內），以利工具自動渲染報告：`);
   sections.push('');
   sections.push('```json');
-  sections.push(JSON.stringify({
+  const defaultArea = scope === 'asset'
+    ? 'asset-tracker'
+    : scope === 'goodstock'
+      ? 'goodstock'
+      : scope === 'radar'
+        ? 'twse-radar'
+        : 'stock-tracker';
+  const sampleSchema = {
     scope,
     healthScore: 78,
     summary: '一句話總結目前結構亮點與最核心的改善方向',
@@ -295,9 +392,14 @@ export function buildAiAdvisorPrompt(state, opts = {}) {
       { priority: 'P0', action: '具體行動步驟', reason: '為什麼優先做這件事' }
     ],
     toolSuggestions: [
-      { area: scope === 'asset' ? 'asset-tracker' : 'stock-tracker', title: '建議新增功能或欄位', impact: 'high', effort: 'low', detail: '能解決這次診斷中發現的什麼資料缺口或盲點' }
+      { area: defaultArea, title: '建議新增功能或欄位', impact: 'high', effort: 'low', detail: '能解決這次診斷中發現的什麼資料缺口或盲點' }
     ]
-  }, null, 2));
+  };
+  if (includeRadar) {
+    sampleSchema.paramRationale = '例如：略微提高 confirmDays 與 volQ 以過濾盤整雜訊並維持崩盤捕捉率';
+    sampleSchema.suggestedParams = { confirmDays: 2, volQ: 82, yellowScore: 72 };
+  }
+  sections.push(JSON.stringify(sampleSchema, null, 2));
   sections.push('```');
 
   return {
@@ -305,6 +407,8 @@ export function buildAiAdvisorPrompt(state, opts = {}) {
     maskAmounts,
     stockMetrics,
     assetMetrics,
+    goodstockMetrics,
+    radarMetrics,
     prompt: sections.join('\n')
   };
 }
@@ -409,6 +513,8 @@ export function parseAiAdvisorResponse(rawText, expectedScope = null) {
 
   const rawScore = Number(obj.healthScore);
   const healthScore = Number.isFinite(rawScore) ? Math.round(clamp(rawScore, 0, 100)) : null;
+  const suggestedParams = scope === 'radar' ? sanitizeRadarSuggestedParams(obj.suggestedParams) : null;
+  const paramRationale = typeof obj.paramRationale === 'string' ? obj.paramRationale.trim() : '';
 
   return {
     ok: true,
@@ -421,7 +527,8 @@ export function parseAiAdvisorResponse(rawText, expectedScope = null) {
       strengths,
       risks,
       actions,
-      toolSuggestions
+      toolSuggestions,
+      ...(suggestedParams ? { suggestedParams, paramRationale } : {})
     }
   };
 }
@@ -473,8 +580,9 @@ export function deleteAdvisorReport(scope, id) {
  * Shared UI Renderer for the AI Advisor & Tool Optimization Panel.
  * Can be embedded in StockTrackerUI or AssetTrackerUI.
  */
-export function renderAiAdvisorPanel(uiState, defaultScope = 'stock') {
+export function renderAiAdvisorPanel(uiState, defaultScope = 'stock', opts = {}) {
   const scope = ADVISOR_SCOPES[uiState?.scope] ? uiState.scope : defaultScope;
+  const isToolScope = scope === 'goodstock' || scope === 'radar';
   const isOpen = Boolean(uiState?.open);
   const maskAmounts = uiState?.maskAmounts !== false;
   const draft = String(uiState?.draft || '');
@@ -483,6 +591,7 @@ export function renderAiAdvisorPanel(uiState, defaultScope = 'stock') {
   const activeReport = uiState?.activeReport || history[0] || null;
 
   const altScope = defaultScope === 'stock' ? 'stock' : 'asset';
+  const curRadarParams = opts.currentRadarParams || null;
   const scoreColor = !activeReport || activeReport.healthScore === null
     ? 'var(--text-main)'
     : activeReport.healthScore >= 80
@@ -499,14 +608,20 @@ export function renderAiAdvisorPanel(uiState, defaultScope = 'stock') {
       <div class="card-header" style="flex-wrap:wrap; gap:8px;">
         <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
           <div class="card-title">🤖 AI 評估分析與工具優化顧問</div>
-          <span class="pill ${maskAmounts ? 'pill-emerald' : 'pill-amber'}" style="font-size:11px;">
-            ${maskAmounts ? '🔒 隱私脫敏（僅比例）' : '🔓 完整金額模式'}
-          </span>
+          ${isToolScope ? `
+            <span class="pill pill-blue" style="font-size:11px;">${ADVISOR_SCOPES[scope].label}</span>
+          ` : `
+            <span class="pill ${maskAmounts ? 'pill-emerald' : 'pill-amber'}" style="font-size:11px;">
+              ${maskAmounts ? '🔒 隱私脫敏（僅比例）' : '🔓 完整金額模式'}
+            </span>
+          `}
           ${activeReport?.healthScore != null ? `<span class="pill" style="font-size:11px;">最新健檢 ${activeReport.healthScore} 分</span>` : ''}
         </div>
         <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
-          <button type="button" class="btn ${scope === altScope ? 'btn-primary' : 'btn-ghost'} btn-sm" data-ai-adv-scope="${altScope}">${ADVISOR_SCOPES[altScope].label}</button>
-          <button type="button" class="btn ${scope === 'cfo' ? 'btn-primary' : 'btn-ghost'} btn-sm" data-ai-adv-scope="cfo">${ADVISOR_SCOPES.cfo.label}</button>
+          ${isToolScope ? '' : `
+            <button type="button" class="btn ${scope === altScope ? 'btn-primary' : 'btn-ghost'} btn-sm" data-ai-adv-scope="${altScope}">${ADVISOR_SCOPES[altScope].label}</button>
+            <button type="button" class="btn ${scope === 'cfo' ? 'btn-primary' : 'btn-ghost'} btn-sm" data-ai-adv-scope="cfo">${ADVISOR_SCOPES.cfo.label}</button>
+          `}
           <button type="button" class="btn btn-primary btn-sm" data-ai-adv-copy="1">📋 複製診斷 Prompt</button>
           <button type="button" class="btn btn-ghost btn-sm" data-ai-adv-toggle="1">${isOpen ? '▲ 收合' : '▼ 展開貼上報告 / 歷史'}</button>
         </div>
@@ -515,10 +630,14 @@ export function renderAiAdvisorPanel(uiState, defaultScope = 'stock') {
       ${isOpen ? `
         <div style="padding-top:10px; border-top:1px dashed var(--border-color); display:flex; flex-direction:column; gap:12px;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
-              <input type="checkbox" data-ai-adv-mask="1" ${maskAmounts ? 'checked' : ''} />
-              <span>🔒 啟用隱私脫敏模式（推薦：複製 Prompt 時自動隱藏真實金額與帳號名，僅傳送比例與風險指標）</span>
-            </label>
+            ${isToolScope ? `
+              <span class="text-muted" style="font-size:12px;">📊 公開市場與系統量化診斷模式（不含個人資產金額）；貼上 AI 回覆的 JSON 即可生成報告${scope === 'radar' ? '與一鍵套用 AI 參數' : ''}。</span>
+            ` : `
+              <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer;">
+                <input type="checkbox" data-ai-adv-mask="1" ${maskAmounts ? 'checked' : ''} />
+                <span>🔒 啟用隱私脫敏模式（推薦：複製 Prompt 時自動隱藏真實金額與帳號名，僅傳送比例與風險指標）</span>
+              </label>
+            `}
             ${history.length > 0 ? `<span class="text-muted" style="font-size:11.5px;">已保存 ${history.length} 筆 ${ADVISOR_SCOPES[scope].short} 健檢紀錄</span>` : ''}
           </div>
 
@@ -544,6 +663,26 @@ export function renderAiAdvisorPanel(uiState, defaultScope = 'stock') {
               ${activeReport.strengths?.length ? `
                 <div style="display:flex; gap:6px; flex-wrap:wrap;">
                   ${activeReport.strengths.map((s) => `<span class="pill pill-emerald" style="font-size:11.5px;">✓ ${escHtml(s)}</span>`).join('')}
+                </div>
+              ` : ''}
+
+              ${scope === 'radar' && activeReport.suggestedParams && Object.keys(activeReport.suggestedParams).length > 0 ? `
+                <div style="padding:10px 12px; border-radius:8px; border:1px solid rgba(59,130,246,0.35); background:rgba(59,130,246,0.06);">
+                  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px;">
+                    <strong style="font-size:12.5px;">✨ AI 建議減碼雷達參數校準</strong>
+                    <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                      <button type="button" class="btn btn-primary btn-sm" data-ai-radar-apply="1">✅ 一鍵套用 AI 參數並重跑回測</button>
+                      <button type="button" class="btn btn-ghost btn-sm" data-ai-radar-reset="1">↩️ 還原預設參數</button>
+                    </div>
+                  </div>
+                  ${activeReport.paramRationale ? `<div class="text-muted" style="font-size:12px; margin-bottom:6px;">${escHtml(activeReport.paramRationale)}</div>` : ''}
+                  <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                    ${Object.entries(activeReport.suggestedParams).map(([k, v]) => {
+                      const curVal = curRadarParams && k in curRadarParams ? curRadarParams[k] : null;
+                      const changed = curVal !== null && curVal !== v;
+                      return `<span class="pill ${changed ? 'pill-amber' : 'pill-blue'} font-mono" style="font-size:11px;">${escHtml(k)}: ${curVal !== null ? `${escHtml(curVal)} → ` : ''}<strong>${escHtml(v)}</strong></span>`;
+                    }).join('')}
+                  </div>
                 </div>
               ` : ''}
 
@@ -600,7 +739,18 @@ export function renderAiAdvisorPanel(uiState, defaultScope = 'stock') {
 /**
  * Bind interactive events for the shared AI Advisor panel.
  */
-export function bindAiAdvisorPanel(container, uiState, { state, defaultScope = 'stock', sopLookup = null, portfolioIntel = null, getPortfolioIntel = null, efConfig = null, rerender, showToast }) {
+export function bindAiAdvisorPanel(container, uiState, {
+  state,
+  defaultScope = 'stock',
+  sopLookup = null,
+  portfolioIntel = null,
+  getPortfolioIntel = null,
+  getGoodstockMetrics = null,
+  getRadarMetrics = null,
+  efConfig = null,
+  rerender,
+  showToast
+}) {
   if (!container || !uiState) return;
   const getScope = () => (ADVISOR_SCOPES[uiState.scope] ? uiState.scope : defaultScope);
 
@@ -637,11 +787,15 @@ export function bindAiAdvisorPanel(container, uiState, { state, defaultScope = '
     copyBtn.addEventListener('click', async () => {
       const scope = getScope();
       const resolvedIntel = typeof getPortfolioIntel === 'function' ? getPortfolioIntel() : portfolioIntel;
+      const goodstockMetrics = typeof getGoodstockMetrics === 'function' ? getGoodstockMetrics() : null;
+      const radarMetrics = typeof getRadarMetrics === 'function' ? getRadarMetrics() : null;
       const { prompt } = buildAiAdvisorPrompt(state, {
         scope,
         maskAmounts: uiState.maskAmounts !== false,
         sopLookup: sopLookup || resolvedIntel?.sopLookup || null,
         portfolioIntel: resolvedIntel,
+        goodstockMetrics,
+        radarMetrics,
         efConfig
       });
       try {

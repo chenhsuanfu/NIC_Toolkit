@@ -3,6 +3,7 @@ import { GoodStockData } from './data.js';
 import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorningstarFairValue, buildUsAiValuationPrompt } from './us-core.js';
 import { HORIZON_OPTIONS, parseAiStockValuationResponse } from './time-machine.js';
 import { DUAL_ENGINE_META, evaluateDualEngine, summarizeDualEngineUniverse, buildDualEngineAiPrompt } from './dual-engine.js';
+import { renderAiAdvisorPanel, bindAiAdvisorPanel } from '../../core/ai-advisor.js';
 import { GasApiClient } from '../../core/api-client.js';
 
 const escAttr = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -111,6 +112,7 @@ export class GoodStockUI {
     this.usSopInspectCode = null;
     this.usSopSearchQuery = '';
     this.usDualEngineFilter = 'ALL'; // 'ALL' | 'ENGINE_A' | 'ENGINE_B' | 'WATCH_A' | 'WATCH_B'
+    this.aiAdvisorState = { scope: 'goodstock', open: true, maskAmounts: true, draft: '', error: '', activeReport: null };
     this.usFvOverrides = this._loadUsFvOverrides();
     this.twFvOverrides = this._loadTwFvOverrides();
     this.aiValCache = {};
@@ -395,27 +397,31 @@ export class GoodStockUI {
       ? `⏳ 財報 ${this.syncFinProgress.done}/${this.syncFinProgress.total}`
       : (this.isSyncingAllPrices ? '⏳ 同步股價...' : `資料更新 ${this.showMaintenancePanel ? '▴' : '▾'}`);
 
-    const isUsMarket = this.marketTab === 'US' || this.screenerMode === 'us_sop';
-    const activeTwModalStock = (!isUsMarket && this.twSopInspectCode)
+    const isAiAdvisor = this.marketTab === 'AI';
+    const isUsMarket = !isAiAdvisor && (this.marketTab === 'US' || this.screenerMode === 'us_sop');
+    const activeTwModalStock = (!isUsMarket && !isAiAdvisor && this.twSopInspectCode)
       ? (universe.find((s) => String(s.code) === String(this.twSopInspectCode)) || null)
       : null;
 
     container.innerHTML = `
-      <!-- Top Market Split Bar (TW / US strictly separated) -->
-      <div class="action-toolbar" style="margin-bottom:${!isUsMarket && this.showMaintenancePanel ? '8px' : '14px'};">
+      <!-- Top Market Split Bar (TW / US / AI Advisor) -->
+      <div class="action-toolbar" style="margin-bottom:${!isUsMarket && !isAiAdvisor && this.showMaintenancePanel ? '8px' : '14px'};">
         <div class="action-toolbar-group">
-          <button class="btn ${!isUsMarket ? 'btn-primary' : 'btn-ghost'}" data-gs-market="TW">
+          <button class="btn ${!isUsMarket && !isAiAdvisor ? 'btn-primary' : 'btn-ghost'}" data-gs-market="TW">
             🇹🇼 台股市場
           </button>
           <button class="btn ${isUsMarket ? 'btn-primary' : 'btn-ghost'}" data-gs-market="US">
             🇺🇸 美股市場
+          </button>
+          <button class="btn ${isAiAdvisor ? 'btn-primary' : 'btn-ghost'}" data-gs-market="AI">
+            🤖 AI 健檢與優化
           </button>
         </div>
 
         <div class="action-toolbar-group">
           <input type="search" class="form-control font-mono" id="gs-quick-jump-input" placeholder="${isUsMarket ? '美股代號 (如 NVDA)' : '代號/名稱 (如 2330)'}" style="width:152px; padding:5px 9px;" />
           <button class="btn btn-ghost btn-sm" id="btn-gs-quick-jump">查詢</button>
-          ${!isUsMarket ? `
+          ${!isUsMarket && !isAiAdvisor ? `
             <button class="btn ${this.showMaintenancePanel || isBusySync ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-gs-toggle-maint" aria-expanded="${this.showMaintenancePanel ? 'true' : 'false'}">
               ${maintLabel}
             </button>
@@ -423,7 +429,7 @@ export class GoodStockUI {
         </div>
       </div>
 
-      ${!isUsMarket ? `
+      ${!isUsMarket && !isAiAdvisor ? `
         <div class="gs-maintenance-panel" id="gs-maintenance-panel" ${this.showMaintenancePanel ? '' : 'hidden'} style="margin-bottom:14px;">
           <span class="text-muted" style="font-size:12px; font-weight:600;">台股資料維護與即時同步：</span>
           <button class="btn ${this.isSyncingAllFinancials ? 'btn-primary' : 'btn-ghost'} btn-sm" id="btn-gs-sync-all-financials" ${this.isSyncingAllFinancials ? 'disabled' : ''}>
@@ -444,9 +450,11 @@ export class GoodStockUI {
       ` : ''}
 
       <div id="goodstock-main-body">
-        ${isUsMarket
-          ? this._renderUsSopScreener(state)
-          : this._renderTwMarketMain(state, universe, industries)}
+        ${isAiAdvisor
+          ? renderAiAdvisorPanel(this.aiAdvisorState, 'goodstock')
+          : isUsMarket
+            ? this._renderUsSopScreener(state)
+            : this._renderTwMarketMain(state, universe, industries)}
       </div>
 
       ${activeTwModalStock ? this._renderTwSopInspectModal(activeTwModalStock, this._twModalNavCodes || []) : ''}
@@ -3368,18 +3376,62 @@ export class GoodStockUI {
 
     container.querySelectorAll('[data-gs-market]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const mkt = btn.getAttribute('data-gs-market') === 'US' ? 'US' : 'TW';
+        const raw = btn.getAttribute('data-gs-market');
+        const mkt = raw === 'US' ? 'US' : (raw === 'AI' ? 'AI' : 'TW');
         this.marketTab = mkt;
         if (mkt === 'US') {
           this.twSopInspectCode = null;
           this.mainTab = 'screener';
           this.screenerMode = 'us_sop';
-        } else {
+        } else if (mkt === 'TW') {
           this.usSopInspectCode = null;
           if (this.screenerMode === 'us_sop') this.screenerMode = 'sop_guide';
+        } else {
+          this.twSopInspectCode = null;
+          this.usSopInspectCode = null;
         }
         rerender();
       });
+    });
+
+    bindAiAdvisorPanel(container, this.aiAdvisorState, {
+      state,
+      defaultScope: 'goodstock',
+      getGoodstockMetrics: () => {
+        const twUni = GoodStockCore.getEnrichedUniverse(store.getState());
+        const usUni = UsGoodStockCore.getRawStocks();
+        const twAcc = GoodStockCore.getMarketSopAccuracy({ horizon: 'T60' });
+        const usAcc = UsGoodStockCore.getMarketSopAccuracy({ horizon: 'T60' });
+        const twDe = summarizeDualEngineUniverse(twUni, { market: 'TW' });
+        const usDe = summarizeDualEngineUniverse(usUni, { market: 'US' });
+        return {
+          twMarket: {
+            universeCount: twUni.length,
+            updatedAt: GoodStockCore._universeIndex?.updatedAt || null,
+            sopAccuracyT60: twAcc ? {
+              evaluatedEvents: twAcc.evaluatedEvents,
+              bullishWinRatePct: twAcc.bullishWinRatePct,
+              bearishWinRatePct: twAcc.bearishWinRatePct,
+              combinedAccuracyPct: twAcc.combinedAccuracyPct
+            } : null,
+            dualEngine: twDe
+          },
+          usMarket: {
+            universeCount: usUni.length,
+            asOfDate: UsGoodStockCore.getMeta()?.asOfDate || null,
+            marketRegime: UsGoodStockCore.getMarketRegime()?.status || null,
+            sopAccuracyT60: usAcc ? {
+              evaluatedEvents: usAcc.evaluatedEvents,
+              bullishWinRatePct: usAcc.bullishWinRatePct,
+              bearishWinRatePct: usAcc.bearishWinRatePct,
+              combinedAccuracyPct: usAcc.combinedAccuracyPct
+            } : null,
+            dualEngine: usDe
+          }
+        };
+      },
+      rerender,
+      showToast
     });
 
     // Dual-Engine Filter Bar buttons (TW & US)

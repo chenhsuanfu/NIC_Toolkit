@@ -19,6 +19,8 @@ import {
   parseAiAdvisorResponse
 } from '../core/ai-advisor.js';
 import { analyzePortfolioIntel } from '../tools/stock-tracker/portfolio-intel.js';
+import { summarizeDualEngineUniverse } from '../tools/goodstock/dual-engine.js';
+import { DEFAULT_PARAMS, parseCsvText, runQuantEngine, buildLatestSummary } from '../tools/twse-radar/core.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -121,10 +123,38 @@ function main() {
     const twStocks = fs.existsSync(twIdxPath) ? (JSON.parse(fs.readFileSync(twIdxPath, 'utf8')).stocks || []) : [];
     const usStocks = fs.existsSync(usIdxPath) ? (JSON.parse(fs.readFileSync(usIdxPath, 'utf8')).stocks || []) : [];
     const portfolioIntel = analyzePortfolioIntel(state, { twStocks, usStocks });
+    let goodstockMetrics = null;
+    if (opts.scope === 'goodstock') {
+      goodstockMetrics = {
+        twMarket: { universeCount: twStocks.length, dualEngine: summarizeDualEngineUniverse(twStocks, { market: 'TW' }) },
+        usMarket: { universeCount: usStocks.length, dualEngine: summarizeDualEngineUniverse(usStocks, { market: 'US' }) }
+      };
+    }
+    let radarMetrics = null;
+    if (opts.scope === 'radar') {
+      const csvPath = path.join(ROOT_DIR, 'tools', 'twse-radar', 'real_twse_v4.csv');
+      if (fs.existsSync(csvPath)) {
+        const parsedCsv = parseCsvText(fs.readFileSync(csvPath, 'utf8'));
+        if (parsedCsv && Array.isArray(parsedCsv.rawData)) {
+          const { rawData, dataMeta } = parsedCsv;
+          const res = runQuantEngine(rawData, DEFAULT_PARAMS, dataMeta);
+          const latestSummary = buildLatestSummary(rawData, DEFAULT_PARAMS, dataMeta, res);
+          radarMetrics = {
+            asOfDate: latestSummary?.date || null,
+            sampleDays: rawData.length,
+            latestDirective: { score: latestSummary?.score, level: latestSummary?.level, targetPosPct: latestSummary?.targetPos },
+            backtestKpi: res.kpi || null,
+            activeParams: DEFAULT_PARAMS
+          };
+        }
+      }
+    }
     const built = buildAiAdvisorPrompt(state, {
       scope: opts.scope,
       maskAmounts: opts.maskAmounts,
-      portfolioIntel
+      portfolioIntel,
+      goodstockMetrics,
+      radarMetrics
     });
 
     if (opts.dryRun) {

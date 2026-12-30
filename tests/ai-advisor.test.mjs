@@ -5,7 +5,8 @@ import {
   buildAssetHealthMetrics,
   buildAiAdvisorPrompt,
   parseAiAdvisorResponse,
-  renderAiAdvisorPanel
+  renderAiAdvisorPanel,
+  sanitizeRadarSuggestedParams
 } from '../core/ai-advisor.js';
 
 const MOCK_STATE = {
@@ -117,4 +118,66 @@ test('renderAiAdvisorPanel renders report card, privacy badge, and toolSuggestio
   assert.ok(html.includes('82 分'));
   assert.ok(html.includes('AI 工具優化建議'));
   assert.ok(html.includes('新增股息再投入追蹤'));
+});
+
+test('goodstock and radar scopes generate prompts, clamp suggestedParams safely, and render AI radar apply UI', () => {
+  // 1. GoodStock scope
+  const gsBuilt = buildAiAdvisorPrompt({}, {
+    scope: 'goodstock',
+    goodstockMetrics: { twMarket: { universeCount: 1095 }, usMarket: { universeCount: 503 } }
+  });
+  assert.equal(gsBuilt.scope, 'goodstock');
+  assert.ok(gsBuilt.prompt.includes('好股價選股引擎與雙引擎統計摘要'));
+  assert.ok(gsBuilt.prompt.includes('toolSuggestions'));
+
+  // 2. Radar parameter sanitization guardrails
+  const sanitized = sanitizeRadarSuggestedParams({
+    confirmDays: 99,        // clamp to max 5
+    volQ: 10,               // clamp to min 60
+    yellowScore: 78,
+    redScore: 75,           // must be >= yellowScore + 5 -> auto-adjusted to 88
+    yellowPos: 40,
+    redPos: 45,             // yellowPos must be >= redPos + 10 -> auto-adjusted to 65
+    useUsFilter: false,
+    unknownHackKey: 12345   // stripped
+  });
+  assert.equal(sanitized.confirmDays, 5);
+  assert.equal(sanitized.volQ, 60);
+  assert.ok(sanitized.redScore >= sanitized.yellowScore + 5);
+  assert.ok(sanitized.yellowPos >= sanitized.redPos + 10);
+  assert.equal(sanitized.useUsFilter, false);
+  assert.equal(sanitized.unknownHackKey, undefined);
+
+  // 3. Radar prompt + response parsing + UI render
+  const radarBuilt = buildAiAdvisorPrompt({}, {
+    scope: 'radar',
+    radarMetrics: { latestDirective: { score: 62, level: 'green' } }
+  });
+  assert.ok(radarBuilt.prompt.includes('suggestedParams'));
+  assert.ok(radarBuilt.prompt.includes('numericBounds'));
+
+  const parsedRadar = parseAiAdvisorResponse(JSON.stringify({
+    scope: 'radar',
+    healthScore: 86,
+    summary: '避險效率良好，可略升確認天數減少盤整誤報',
+    strengths: ['捕捉歷史主要崩盤波段'],
+    risks: [{ level: 'medium', title: '震盪盤雜訊', detail: '單日急跌易觸發短線訊號' }],
+    actions: [{ priority: 'P1', action: '測試 confirmDays=2', reason: '過濾單日假跌破' }],
+    toolSuggestions: [{ area: 'twse-radar', title: '新增美債殖利率濾網', impact: 'high', effort: 'medium', detail: '補強利率急升風險' }],
+    paramRationale: '提高確認天數並微調黃燈門檻',
+    suggestedParams: { confirmDays: 2, yellowScore: 72 }
+  }), 'radar');
+
+  assert.equal(parsedRadar.ok, true);
+  assert.deepEqual(parsedRadar.report.suggestedParams, { confirmDays: 2, yellowScore: 72 });
+
+  const radarHtml = renderAiAdvisorPanel({
+    scope: 'radar',
+    open: true,
+    activeReport: parsedRadar.report
+  }, 'radar', { currentRadarParams: { confirmDays: 1, yellowScore: 70 } });
+  assert.ok(radarHtml.includes('AI 建議減碼雷達參數校準'));
+  assert.ok(radarHtml.includes('data-ai-radar-apply="1"'));
+  assert.ok(radarHtml.includes('1 →'));
+  assert.ok(radarHtml.includes('新增美債殖利率濾網'));
 });
