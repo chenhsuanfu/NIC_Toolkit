@@ -3419,7 +3419,7 @@ export class GoodStockUI {
           usMarket: {
             universeCount: usUni.length,
             asOfDate: UsGoodStockCore.getMeta()?.asOfDate || null,
-            marketRegime: UsGoodStockCore.getMarketRegime()?.status || null,
+            marketRegime: UsGoodStockCore._universeIndex?.marketRegime?.status || null,
             sopAccuracyT60: usAcc ? {
               evaluatedEvents: usAcc.evaluatedEvents,
               bullishWinRatePct: usAcc.bullishWinRatePct,
