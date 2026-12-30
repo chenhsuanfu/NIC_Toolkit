@@ -5169,7 +5169,7 @@ export class GoodStockUI {
           <div style="padding:12px 14px; border-radius:10px; background:var(--bg-subtle); border:1px solid var(--border-color); display:flex; flex-direction:column; gap:10px;">
             ${summaryText ? `
               <div style="padding:10px 12px; border-radius:8px; background:rgba(59,130,246,0.08); border:1px solid rgba(59,130,246,0.32);">
-                <div style="font-size:12.5px; font-weight:700; color:var(--accent-blue); margin-bottom:4px;">🧭 AI 綜合總結</div>
+                <div style="font-size:12.5px; font-weight:700; color:var(--accent-blue); margin-bottom:4px;">🧭 AI 綜合總結與策略操作建議</div>
                 <div style="font-size:12.5px; line-height:1.6;">${escAttr(summaryText)}</div>
               </div>
             ` : ''}

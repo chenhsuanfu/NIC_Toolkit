@@ -1458,7 +1458,7 @@ export function parseAiStockValuationResponse(rawText, expectedMarket = 'TW', ex
   const aiSummary = typeof src.aiSummary === 'string'
     ? src.aiSummary.trim().slice(0, 400)
     : (typeof src.summary === 'string' ? src.summary.trim().slice(0, 400) : '');
-  if (aiSummary && !/^2~3\s*句綜合總結/.test(aiSummary)) {
+  if (aiSummary && !/^(?:2~3\s*句綜合總結|權衡上述四象限買賣理由後)/.test(aiSummary)) {
     overrides.aiSummary = aiSummary;
     appliedKeys.push('aiSummary');
   }
