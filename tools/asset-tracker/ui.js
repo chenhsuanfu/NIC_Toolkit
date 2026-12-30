@@ -43,7 +43,7 @@ export class AssetTrackerUI {
   constructor() {
     this.activeTab = 'accounts'; // accounts | analytics | salary | logs | debts
     this.activeForm = null; // null | expense | account_log | salary
-    this.aiAdvisorState = { scope: 'asset', open: false, maskAmounts: true, draft: '', error: '', activeReport: null };
+    this.aiAdvisorState = { scope: 'asset', open: true, maskAmounts: true, draft: '', error: '', activeReport: null };
     this.selectedMainCat = '';
     this.selectedNature = '支出';
     this.filterAttr = 'ALL';
@@ -233,6 +233,7 @@ export class AssetTrackerUI {
       ${this.activeForm === 'salary' ? this._renderSalaryForm(today) : ''}
 
       <div class="sub-tabs" id="asset-sub-tabs" style="scroll-margin-top:64px;">
+        <button class="sub-tab ${this.activeTab === 'ai_advisor' ? 'active' : ''}" data-tab="ai_advisor">🤖 AI 評估顧問</button>
         <button class="sub-tab ${this.activeTab === 'accounts' ? 'active' : ''}" data-tab="accounts">帳戶與對帳</button>
         <button class="sub-tab ${this.activeTab === 'monthly' ? 'active' : ''}" data-tab="monthly">每月收支</button>
         <button class="sub-tab ${this.activeTab === 'analytics' ? 'active' : ''}" data-tab="analytics">分析圖</button>
@@ -243,8 +244,7 @@ export class AssetTrackerUI {
         <button class="sub-tab ${this.activeTab === 'debts' ? 'active' : ''}" data-tab="debts">負債</button>
       </div>
 
-      ${renderAiAdvisorPanel(this.aiAdvisorState, 'asset')}
-
+      ${this.activeTab === 'ai_advisor' ? renderAiAdvisorPanel(this.aiAdvisorState, 'asset') : ''}
       ${this.activeTab === 'accounts' ? this._renderAccountsTab(state, opts, sum) : ''}
       ${this.activeTab === 'monthly' ? this._renderMonthlyTab(state) : ''}
       ${this.activeTab === 'analytics' ? this._renderAnalyticsTab(state) : ''}
@@ -804,6 +804,7 @@ export class AssetTrackerUI {
     bindAiAdvisorPanel(container, this.aiAdvisorState, {
       state,
       defaultScope: 'asset',
+      efConfig: { mode: this.efMode, manualMonthly: this.efManualMonthly },
       rerender: () => this.render(container, store.getState(), store, showToast),
       showToast
     });

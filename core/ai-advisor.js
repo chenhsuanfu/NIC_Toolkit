@@ -149,27 +149,23 @@ export function buildAssetHealthMetrics(state, opts = {}) {
   const gross = summary.grossAssetsWithRealEstateTwd > 0 ? summary.grossAssetsWithRealEstateTwd : 0;
   const finTotal = summary.totalFinancialAssetsTwd > 0 ? summary.totalFinancialAssetsTwd : 0;
 
-  // Estimate average monthly living expense from recentExpenses (grouped by YYYY-MM)
-  const expenses = Array.isArray(state?.asset?.recentExpenses) ? state.asset.recentExpenses : [];
-  const monthSums = new Map();
-  for (let i = 0; i < expenses.length; i++) {
-    const e = expenses[i];
-    const ym = String(e?.['日期'] || e?.date || '').slice(0, 7);
-    const amt = toNum(e?.['金額'] ?? e?.amount, 0);
-    if (/^\d{4}-\d{2}$/.test(ym) && amt > 0) {
-      monthSums.set(ym, (monthSums.get(ym) || 0) + amt);
-    }
+  // Reuse AssetCore.getEmergencyFundMetrics (100% consistent with AssetTrackerUI KPI card)
+  let efCfg = opts.efConfig || null;
+  if (!efCfg) {
+    efCfg = { mode: 'fixed', manualMonthly: 60000 };
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const saved = JSON.parse(localStorage.getItem('nic_asset_ef_cfg_v1') || 'null');
+        if (saved && ['fixed', 'expense', 'manual'].includes(saved.mode)) efCfg.mode = saved.mode;
+        if (saved && Number(saved.manualMonthly) > 0) efCfg.manualMonthly = Number(saved.manualMonthly);
+      }
+    } catch (_) {}
   }
-  const monthCount = monthSums.size;
-  let avgMonthlyExpenseTwd = 0;
-  if (monthCount > 0) {
-    let sum = 0;
-    for (const v of monthSums.values()) sum += v;
-    avgMonthlyExpenseTwd = sum / monthCount;
-  }
-  const monthlyOutflowTwd = avgMonthlyExpenseTwd + (summary.monthlyDebtPaymentTwd || 0);
-  const emergencyFundMonths = monthlyOutflowTwd > 0
-    ? round1(summary.liquidSavingsTwd / monthlyOutflowTwd)
+  const ef = typeof AssetCore.getEmergencyFundMetrics === 'function'
+    ? AssetCore.getEmergencyFundMetrics(state || {}, efCfg)
+    : null;
+  const emergencyFundMonths = (ef && Number.isFinite(Number(ef.months)) && Number(ef.months) > 0)
+    ? round1(ef.months)
     : null;
 
   const pctOf = (val, base) => (base > 0 ? round2((val / base) * 100) : 0);
@@ -196,7 +192,7 @@ export function buildAssetHealthMetrics(state, opts = {}) {
     debtToGrossAssetPct: pctOf(summary.totalDebtTwd, gross),
     debtToFinancialAssetPct: pctOf(summary.totalDebtTwd, finTotal),
     emergencyFundMonths,
-    expenseMonthsSampled: monthCount
+    emergencyFundMode: ef?.mode || efCfg.mode
   };
 
   if (!maskAmounts) {
@@ -204,9 +200,10 @@ export function buildAssetHealthMetrics(state, opts = {}) {
     metrics.grossAssetsTwd = summary.grossAssetsWithRealEstateTwd;
     metrics.totalFinancialAssetsTwd = summary.totalFinancialAssetsTwd;
     metrics.liquidSavingsTwd = summary.liquidSavingsTwd;
+    metrics.protectionTwd = summary.protectionTwd;
     metrics.totalDebtTwd = summary.totalDebtTwd;
     metrics.monthlyDebtPaymentTwd = summary.monthlyDebtPaymentTwd;
-    metrics.avgMonthlyExpenseTwd = Math.round(avgMonthlyExpenseTwd);
+    if (ef?.monthlyBaseline > 0) metrics.emergencyFundMonthlyBaselineTwd = Math.round(ef.monthlyBaseline);
   }
 
   return metrics;
@@ -224,7 +221,7 @@ export function buildAiAdvisorPrompt(state, opts = {}) {
   const includeAsset = scope === 'asset' || scope === 'cfo';
 
   const stockMetrics = includeStock ? buildStockPortfolioMetrics(state, { maskAmounts, sopLookup: opts.sopLookup }) : null;
-  const assetMetrics = includeAsset ? buildAssetHealthMetrics(state, { maskAmounts }) : null;
+  const assetMetrics = includeAsset ? buildAssetHealthMetrics(state, { maskAmounts, efConfig: opts.efConfig }) : null;
 
   const roleDesc = scope === 'stock'
     ? '投資組合風控與持股健檢顧問'
@@ -578,7 +575,7 @@ export function renderAiAdvisorPanel(uiState, defaultScope = 'stock') {
 /**
  * Bind interactive events for the shared AI Advisor panel.
  */
-export function bindAiAdvisorPanel(container, uiState, { state, defaultScope = 'stock', sopLookup = null, rerender, showToast }) {
+export function bindAiAdvisorPanel(container, uiState, { state, defaultScope = 'stock', sopLookup = null, efConfig = null, rerender, showToast }) {
   if (!container || !uiState) return;
   const getScope = () => (ADVISOR_SCOPES[uiState.scope] ? uiState.scope : defaultScope);
 
@@ -617,7 +614,8 @@ export function bindAiAdvisorPanel(container, uiState, { state, defaultScope = '
       const { prompt } = buildAiAdvisorPrompt(state, {
         scope,
         maskAmounts: uiState.maskAmounts !== false,
-        sopLookup
+        sopLookup,
+        efConfig
       });
       try {
         if (navigator?.clipboard?.writeText) {
