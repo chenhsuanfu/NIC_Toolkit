@@ -6,8 +6,11 @@ import {
   buildAiAdvisorPrompt,
   parseAiAdvisorResponse,
   renderAiAdvisorPanel,
-  sanitizeRadarSuggestedParams
+  sanitizeRadarSuggestedParams,
+  buildCompactHistoryDigest
 } from '../core/ai-advisor.js';
+import { parseAiStockValuationResponse } from '../tools/goodstock/time-machine.js';
+import { buildDualEngineAiPrompt } from '../tools/goodstock/dual-engine.js';
 
 const MOCK_STATE = {
   stock: {
@@ -180,4 +183,54 @@ test('goodstock and radar scopes generate prompts, clamp suggestedParams safely,
   assert.ok(radarHtml.includes('data-ai-radar-apply="1"'));
   assert.ok(radarHtml.includes('1 →'));
   assert.ok(radarHtml.includes('新增美債殖利率濾網'));
+});
+
+test('buildAiAdvisorPrompt embeds compact calibration history digest (max 3) & activeCalibrations', () => {
+  const mockHist = [
+    { createdAt: '2026-12-30T00:00:00Z', healthScore: 84, summary: '上次已調高 confirmDays', actions: [{ priority: 'P0', action: '驗證 OOS 勝率' }], toolSuggestions: [{ title: '新增熱力圖' }], suggestedParams: { confirmDays: 2 }, paramRationale: '濾掉雜訊' },
+    { createdAt: '2026-12-20T00:00:00Z', healthScore: 76, summary: '初次基線健檢', actions: [], toolSuggestions: [] },
+    { createdAt: '2026-12-10T00:00:00Z', healthScore: 72, summary: '第三筆', actions: [], toolSuggestions: [] },
+    { createdAt: '2026-12-01T00:00:00Z', healthScore: 68, summary: '第四筆應被截斷', actions: [], toolSuggestions: [] }
+  ];
+  const digest = buildCompactHistoryDigest('radar', { history: mockHist });
+  assert.equal(digest.length, 3);
+  assert.equal(digest[0].suggestedParams.confirmDays, 2);
+
+  const built = buildAiAdvisorPrompt({}, {
+    scope: 'radar',
+    radarMetrics: { latestDirective: { score: 20 } },
+    history: mockHist,
+    activeCalibrations: { twSop: { savedAt: '2026-12-30', params: { bullishMinScore: 3.1 } } }
+  });
+  assert.ok(built.prompt.includes('歷史 AI 健檢與現行校準紀錄'));
+  assert.ok(built.prompt.includes('上次已調高 confirmDays'));
+  assert.ok(built.prompt.includes('Before vs After'));
+  assert.ok(!built.prompt.includes('第四筆應被截斷'));
+});
+
+test('Single-stock 2x2 decision reasons (buy/avoid/sell/hold): allows empty arrays, caps at 3, and appears in prompts', () => {
+  const parsed = parseAiStockValuationResponse(JSON.stringify({
+    market: 'US',
+    code: 'NVDA',
+    moat: 'WIDE',
+    growthRatePct: 22,
+    discountRatePct: 9.5,
+    aiRemark: 'AI 算力龍頭',
+    buyReasons: ['資料中心營收高速成長', 'CUDA 生態系寬護城河', '自由現金流強勁', '第四條應自動截斷'],
+    avoidReasons: [], // empty array allowed!
+    sellReasons: ['估值已反映未來兩年高成長'],
+    holdReasons: ['（最多 3 條；找不到紮實理由可填 []）', 'AI 資本支出週期尚未見頂']
+  }), 'US', 'NVDA');
+
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.overrides.buyReasons.length, 3);
+  assert.deepEqual(parsed.overrides.avoidReasons, []);
+  assert.deepEqual(parsed.overrides.sellReasons, ['估值已反映未來兩年高成長']);
+  assert.deepEqual(parsed.overrides.holdReasons, ['AI 資本支出週期尚未見頂']);
+
+  const dePrompt = buildDualEngineAiPrompt({ code: '2330', name: '台積電', price: 900 }, null, { market: 'TW' });
+  assert.ok(dePrompt.includes('買入理由（0～3 條）'));
+  assert.ok(dePrompt.includes('不買理由（0～3 條）'));
+  assert.ok(dePrompt.includes('賣出／減碼理由（0～3 條'));
+  assert.ok(dePrompt.includes('不賣／續抱理由（0～3 條'));
 });

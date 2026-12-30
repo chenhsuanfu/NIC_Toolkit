@@ -361,12 +361,23 @@ export function buildAiAdvisorPrompt(state, opts = {}) {
     sections.push('');
   }
 
+  const historyDigest = buildCompactHistoryDigest(scope, { history: opts.history, maxItems: 3 });
+  const activeCalibrations = opts.activeCalibrations || null;
+  if (historyDigest.length > 0 || activeCalibrations) {
+    sections.push('【歷史 AI 健檢與現行校準紀錄（請追蹤 Before vs After 成效，並避免重複提已建議過之項目）】');
+    sections.push(JSON.stringify({
+      ...(activeCalibrations ? { activeCalibrations } : {}),
+      ...(historyDigest.length > 0 ? { recentReports: historyDigest } : {})
+    }, null, 2));
+    sections.push('');
+  }
+
   sections.push('【目前個人理財工具 (NIC_Toolkit) 現有功能】');
   sections.push(...TOOLKIT_CAPABILITIES_SUMMARY);
   sections.push('');
   sections.push('【輸出要求】');
-  sections.push('1. 請針對目前數據給出具體、可執行的風險點與調整建議（避免空泛套話）。');
-  sections.push('2. 請額外以產品顧問視角，在 `toolSuggestions` 提出 2~3 個最適合的工具優化建議（例如缺哪些指標、該加什麼自動警示、回測盲點或介面改進）。');
+  sections.push('1. 請針對目前數據給出具體、可執行的風險點與調整建議（避免空泛套話）；若有歷史校準紀錄，請優先評估上次調參或 P0 行動後的實際改善成效。');
+  sections.push('2. 請額外以產品顧問視角，在 `toolSuggestions` 提出 2~3 個最適合的工具優化建議（避開歷史紀錄中已提過的重複項目）。');
   if (includeRadar) {
     sections.push('3. 若你認為目前減碼雷達參數有優化空間（例如降低誤報、提高崩盤捕捉率或改善報酬回撤比），請在 JSON 中附上 `suggestedParams`（僅列要微調的欄位）與 `paramRationale`（一句話說明調參理由），系統會提供一鍵套用預覽。');
   }
@@ -558,6 +569,33 @@ export function getAdvisorHistory(scope = 'stock') {
   return Array.isArray(map[scope]) ? map[scope] : [];
 }
 
+/**
+ * Build a compact digest (max 3 recent entries) of past AI advisor/calibration reports
+ * so subsequent AI prompts have episodic memory without bloating token usage.
+ */
+export function buildCompactHistoryDigest(scope = 'stock', opts = {}) {
+  const maxItems = Number.isFinite(Number(opts.maxItems)) ? Math.max(1, Number(opts.maxItems)) : 3;
+  const rawList = Array.isArray(opts.history) ? opts.history : getAdvisorHistory(scope);
+  return rawList.slice(0, maxItems).map((r) => {
+    const out = {
+      date: String(r?.createdAt || '').slice(0, 10) || null,
+      healthScore: r?.healthScore ?? null,
+      summary: String(r?.summary || '').slice(0, 110)
+    };
+    const topRisks = Array.isArray(r?.risks) ? r.risks.slice(0, 2).map((x) => x.title).filter(Boolean) : [];
+    if (topRisks.length) out.topRisks = topRisks;
+    const p0 = Array.isArray(r?.actions) ? r.actions.filter((a) => a.priority === 'P0').slice(0, 2).map((a) => a.action) : [];
+    if (p0.length) out.p0Actions = p0;
+    const pastSug = Array.isArray(r?.toolSuggestions) ? r.toolSuggestions.slice(0, 3).map((t) => t.title).filter(Boolean) : [];
+    if (pastSug.length) out.pastToolSuggestions = pastSug;
+    if (r?.suggestedParams && Object.keys(r.suggestedParams).length > 0) {
+      out.suggestedParams = r.suggestedParams;
+      if (r.paramRationale) out.paramRationale = String(r.paramRationale).slice(0, 100);
+    }
+    return out;
+  });
+}
+
 export function saveAdvisorReport(report) {
   if (!report || !report.scope) return [];
   const map = readHistoryStore();
@@ -747,6 +785,7 @@ export function bindAiAdvisorPanel(container, uiState, {
   getPortfolioIntel = null,
   getGoodstockMetrics = null,
   getRadarMetrics = null,
+  getActiveCalibrations = null,
   efConfig = null,
   rerender,
   showToast
@@ -789,6 +828,7 @@ export function bindAiAdvisorPanel(container, uiState, {
       const resolvedIntel = typeof getPortfolioIntel === 'function' ? getPortfolioIntel() : portfolioIntel;
       const goodstockMetrics = typeof getGoodstockMetrics === 'function' ? getGoodstockMetrics() : null;
       const radarMetrics = typeof getRadarMetrics === 'function' ? getRadarMetrics() : null;
+      const activeCalibrations = typeof getActiveCalibrations === 'function' ? getActiveCalibrations() : null;
       const { prompt } = buildAiAdvisorPrompt(state, {
         scope,
         maskAmounts: uiState.maskAmounts !== false,
@@ -796,6 +836,7 @@ export function bindAiAdvisorPanel(container, uiState, {
         portfolioIntel: resolvedIntel,
         goodstockMetrics,
         radarMetrics,
+        activeCalibrations,
         efConfig
       });
       try {

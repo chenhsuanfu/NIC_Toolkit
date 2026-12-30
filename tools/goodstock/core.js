@@ -1736,7 +1736,8 @@ export const GoodStockCore = {
       `請用繁體中文簡潔回答：`,
       `1. 目前該公司處於產業週期的哪個階段（擴張 / 高峰 / 衰退 / 谷底轉折）？是否可能有資本支出或景氣高點低 PE 陷阱？`,
       `2. 未來 6~12 個月最關鍵的 2 個上行催化劑與 2 個最大風險。`,
-      `3. 最後請嚴格附上以下 JSON 程式碼區塊（系統會自動讀取並更新工具內所有估值與目標價參數，無需手動輸入；不適用欄位可填 null）：`,
+      `3. 請從「空手者（買入 vs 不買）」與「已持有者（賣出 vs 不賣／續抱）」兩個視角，分別列出最多 3 個有具體數據或事實支撐的理由；**寧缺勿濫，若某項找不到紮實理由請直接留空陣列 \`[]\`，嚴禁硬湊**。`,
+      `4. 最後請嚴格附上以下 JSON 程式碼區塊（系統會自動讀取並更新工具內所有估值與決策理由卡片，無需手動輸入；不適用數值欄位可填 null）：`,
       ``,
       '```json',
       JSON.stringify({
@@ -1748,7 +1749,11 @@ export const GoodStockCore = {
         discountRatePct: fv.assumptions?.discountRatePct ?? 9.5,
         peBands: Array.isArray(stock.peBands) && stock.peBands.length === 3 ? stock.peBands : [12, 16, 20],
         forecastYoY: null,
-        aiRemark: '一句話總結合理價區間與週期位階（例如：AI估 $190-$225 · 擴張期）'
+        aiRemark: '一句話總結合理價區間與週期位階（例如：AI估 $190-$225 · 擴張期）',
+        buyReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
+        avoidReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
+        sellReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
+        holdReasons: ['（最多 3 條；找不到紮實理由可填 []）']
       }, null, 2),
       '```'
     ].filter(Boolean).join('\n');

@@ -1455,6 +1455,23 @@ export function parseAiStockValuationResponse(rawText, expectedMarket = 'TW', ex
     appliedKeys.push('aiRemark');
   }
 
+  // Optional 2x2 Decision Reasons (each 0..3 items; empty arrays preserved cleanly, never forced)
+  const normReasons = (val) => {
+    if (!Array.isArray(val)) return null;
+    return val
+      .map((x) => String(x || '').trim().slice(0, 140))
+      .filter((s) => s && !/^（最多\s*3\s*條/.test(s))
+      .slice(0, 3);
+  };
+  const reasonKeys = ['buyReasons', 'avoidReasons', 'sellReasons', 'holdReasons'];
+  for (const rk of reasonKeys) {
+    const cleaned = normReasons(src[rk]);
+    if (cleaned !== null) {
+      overrides[rk] = cleaned;
+      appliedKeys.push(rk);
+    }
+  }
+
   if (appliedKeys.length === 0) {
     return {
       ok: false,

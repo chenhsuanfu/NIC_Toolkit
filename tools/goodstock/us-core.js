@@ -393,7 +393,8 @@ export function buildUsAiValuationPrompt(stock, overrides = {}) {
     `請用繁體中文簡潔回答：`,
     `1. 拆解「現有本業現金流價值」與「未來新業務/選擇權題材溢價」（特別針對高本益比或轉型股如 TSLA/AI 股），說明為何市場現價與量化模型出現落差。`,
     `2. 簡述核心護城河來源，以及未來 12 個月最重要的 2 個上行催化劑與 2 個最大風險（含資本支出或估值泡沫風險）。`,
-    `3. 最後請嚴格附上以下 JSON 程式碼區塊（涵蓋護城河等級 (WIDE / NARROW / NONE)、前 5 年 FCF 年成長率 %、折現率 WACC %，系統會自動讀取並更新工具內所有 DCF 估值參數，無需手動輸入）：`,
+    `3. 請從「空手者（買入 vs 不買）」與「已持有者（賣出 vs 不賣／續抱）」兩個視角，分別列出最多 3 個有具體數據或事實支撐的理由；**寧缺勿濫，若某項找不到紮實理由請直接留空陣列 \`[]\`，嚴禁硬湊**。`,
+    `4. 最後請嚴格附上以下 JSON 程式碼區塊（涵蓋護城河等級 (WIDE / NARROW / NONE)、前 5 年 FCF 年成長率 %、折現率 WACC % 與 2×2 決策理由，系統會自動讀取並更新工具內所有 DCF 估值與決策卡片）：`,
     ``,
     '```json',
     JSON.stringify({
@@ -402,7 +403,11 @@ export function buildUsAiValuationPrompt(stock, overrides = {}) {
       moat: a.moat || 'NARROW',
       growthRatePct: a.growthRatePct ?? 10,
       discountRatePct: a.discountRatePct ?? 9.5,
-      aiRemark: '一句話總結合理價區間與護城河定位（例如：AI估 $260-$300 · 寬護城河）'
+      aiRemark: '一句話總結合理價區間與護城河定位（例如：AI估 $260-$300 · 寬護城河）',
+      buyReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
+      avoidReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
+      sellReasons: ['（最多 3 條；找不到紮實理由可填 []）'],
+      holdReasons: ['（最多 3 條；找不到紮實理由可填 []）']
     }, null, 2),
     '```'
   ].join('\n');
