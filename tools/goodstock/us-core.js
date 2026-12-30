@@ -22,6 +22,12 @@ import {
   parseAiSopCalibrationResponse,
   previewSopFilteredStocks
 } from './time-machine.js';
+import {
+  DUAL_ENGINE_META,
+  evaluateDualEngine,
+  summarizeDualEngineUniverse,
+  buildDualEngineAiPrompt
+} from './dual-engine.js';
 
 const US_SOP_CALIBRATION_STORAGE_KEY = 'nic_goodstock_us_sop_calibration_v1';
 
@@ -1312,6 +1318,25 @@ agentBridge.registerModule('goodstock-us', {
         name: stock.name,
         report: UsGoodStockCore.getTimeMachineReport(stock, { horizon })
       };
+    },
+    dualEngine: (_state, params) => {
+      const code = String(params?.code || '').trim().toUpperCase();
+      const stocks = UsGoodStockCore.getRawStocks();
+      if (code) {
+        const stock = stocks.find((s) => s.code === code);
+        if (!stock) return { found: false, code, error: `Stock ${code} not found in US index` };
+        const enriched = { ...stock, fairValueEval: estimateMorningstarFairValue(stock), moat: inferEconomicMoat(stock) };
+        const evaluation = evaluateDualEngine(enriched, { market: 'US' });
+        return { found: true, evaluation, aiPrompt: buildDualEngineAiPrompt(enriched, evaluation, { market: 'US' }) };
+      }
+      const filter = String(params?.verdict || 'ALL').toUpperCase();
+      const evaluated = stocks.map((s) => {
+        const enriched = { ...s, fairValueEval: estimateMorningstarFairValue(s), moat: inferEconomicMoat(s) };
+        return { code: s.code, name: s.name, price: s.price, dualEngine: evaluateDualEngine(enriched, { market: 'US' }) };
+      });
+      const summary = summarizeDualEngineUniverse(evaluated, { market: 'US' });
+      const items = filter === 'ALL' ? evaluated : evaluated.filter((x) => x.dualEngine.verdict === filter);
+      return { summary, count: items.length, items: items.slice(0, Number(params?.limit) || 50) };
     }
   },
   schemas: [

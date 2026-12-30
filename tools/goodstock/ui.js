@@ -2,6 +2,7 @@ import { GoodStockCore } from './core.js';
 import { GoodStockData } from './data.js';
 import { UsGoodStockCore, US_SOP_STYLES, HEALTH_META, MOAT_META, estimateMorningstarFairValue, buildUsAiValuationPrompt } from './us-core.js';
 import { HORIZON_OPTIONS, parseAiStockValuationResponse } from './time-machine.js';
+import { DUAL_ENGINE_META, evaluateDualEngine, summarizeDualEngineUniverse, buildDualEngineAiPrompt } from './dual-engine.js';
 import { GasApiClient } from '../../core/api-client.js';
 
 const escAttr = (s) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -109,6 +110,7 @@ export class GoodStockUI {
     this.usSopExpandFocus = false;
     this.usSopInspectCode = null;
     this.usSopSearchQuery = '';
+    this.usDualEngineFilter = 'ALL'; // 'ALL' | 'ENGINE_A' | 'ENGINE_B' | 'WATCH_A' | 'WATCH_B'
     this.usFvOverrides = this._loadUsFvOverrides();
     this.twFvOverrides = this._loadTwFvOverrides();
     this.aiValCache = {};
@@ -139,7 +141,8 @@ export class GoodStockUI {
     this.sopRequireMomentum = false;
     this.sopOnlyUndervalued = false;
     this.twSopInspectCode = null;
-    this.twModalTab = 'fairvalue'; // 'fairvalue' | 'six' | 'financials'
+    this.twDualEngineFilter = 'ALL'; // 'ALL' | 'ENGINE_A' | 'ENGINE_B' | 'WATCH_A' | 'WATCH_B'
+    this.twModalTab = 'fairvalue'; // 'fairvalue' | 'six' | 'financials' | 'dual_engine'
 
     this.strongFilters = {
       scope: 'ALL',
@@ -1078,6 +1081,97 @@ export class GoodStockUI {
     `;
   }
 
+  _renderDualEngineFilterBar(market, summary, activeFilter) {
+    const mkt = market === 'US' ? 'US' : 'TW';
+    const mkBtn = (key, label, count) => `
+      <button type="button" class="btn btn-sm ${activeFilter === key ? 'btn-primary' : 'btn-ghost'}" data-de-market="${mkt}" data-de-filter="${key}" style="font-size:12px;">
+        ${label} <span class="font-mono" style="opacity:0.85;">(${count})</span>
+      </button>`;
+    return `
+      <div class="card" style="margin-bottom:14px; padding:10px 14px; border-left:3px solid var(--accent-blue);">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
+            <strong style="font-size:12.5px;">⚡ 雙引擎策略分流（與 SOP 平行共存）：</strong>
+            ${mkBtn('ALL', '全部', summary.total)}
+            ${mkBtn('ENGINE_A', '🛡️ 引擎 A 左側', summary.ENGINE_A)}
+            ${mkBtn('ENGINE_B', '🚀 引擎 B 右側', summary.ENGINE_B)}
+            ${mkBtn('WATCH_A', '🟡 準左側', summary.WATCH_A)}
+            ${mkBtn('WATCH_B', '🟠 準右側', summary.WATCH_B)}
+          </div>
+          <span class="text-muted" style="font-size:11.5px;">嚴格區分左側價值錯殺（分批＋基本面停損）與右側動能突破（硬停損＋移動停利）</span>
+        </div>
+      </div>
+    `;
+  }
+
+  _renderDualEngineDetailTab(stock, market) {
+    const mkt = market === 'US' ? 'US' : 'TW';
+    const de = evaluateDualEngine(stock, { market: mkt });
+    const meta = de.meta;
+    const tonePill = (t) => (t === 'emerald' ? 'pill-emerald' : t === 'blue' ? 'pill-blue' : t === 'amber' ? 'pill-amber' : t === 'rose' ? 'pill-rose' : '');
+    const statusPill = (st, lbl) => {
+      const cls = st === 'pass' ? 'pill-emerald' : st === 'near' ? 'pill-amber' : st === 'fail' ? 'pill-rose' : st === 'info' ? 'pill-blue' : '';
+      return `<span class="pill ${cls}" style="font-size:11px; white-space:nowrap;">${lbl}</span>`;
+    };
+    const renderTable = (title, sub, engineObj) => `
+      <div style="padding:10px 12px; border-radius:10px; border:1px solid var(--border-color); background:var(--bg-subtle); margin-bottom:10px;">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-bottom:8px;">
+          <div>
+            <strong style="font-size:13px;">${title}</strong>
+            <span class="text-muted" style="font-size:11.5px; margin-left:6px;">${sub}</span>
+          </div>
+          <span class="pill ${engineObj.passed ? 'pill-emerald' : engineObj.watch ? 'pill-amber' : ''}" style="font-size:11px;">
+            核心條件 ${engineObj.passCount}/${engineObj.totalCoreLayers}
+          </span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" style="font-size:12px;">
+            <thead>
+              <tr>
+                <th style="width:170px;">檢核層級</th>
+                <th style="width:110px;">判定</th>
+                <th>關鍵量化數據與執行基準</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${engineObj.checks.map((c) => `
+                <tr>
+                  <td style="font-weight:600;">${c.layer}</td>
+                  <td>${statusPill(c.status, c.label)}</td>
+                  <td style="line-height:1.45;">${c.detail}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    return `
+      <div style="display:flex; flex-direction:column; gap:10px;">
+        <div style="padding:12px 14px; border-radius:10px; border:1px solid var(--border-color); background:var(--bg-subtle);">
+          <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+              <span class="pill ${tonePill(meta.tone)}" style="font-size:13px; font-weight:700;">${meta.badge}</span>
+              <span class="pill" style="font-size:11.5px;">部位屬性：<strong>${meta.positionRole}</strong></span>
+              ${de.cyclicalTrapWarning ? `<span class="pill pill-rose" style="font-size:11.5px;">⚠️ 景氣循環低 PE 陷阱預警</span>` : ''}
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" data-copy-de-prompt="${escAttr(stock.code)}" data-copy-de-market="${mkt}">
+              🤖 複製 AI 雙引擎複核 Prompt
+            </button>
+          </div>
+          <div style="font-size:12.5px; line-height:1.55; margin-bottom:6px;">${meta.desc}</div>
+          <div style="font-size:12px; padding:7px 10px; border-radius:8px; background:rgba(244,63,94,0.08); border:1px solid rgba(244,63,94,0.28); line-height:1.5;">
+            <strong>🚫 紀律禁忌：</strong>${meta.taboo}
+          </div>
+        </div>
+
+        ${renderTable('🛡️ 引擎 A：違反人性選股（逆勢／左側價值錯殺）', '防禦底倉／估值修復', de.engineA)}
+        ${renderTable('🚀 引擎 B：順勢交易選股（右側／動能突破）', '動能進攻倉', de.engineB)}
+      </div>
+    `;
+  }
+
   _renderUsHealthDetailCard(stock, navCodes = []) {
     if (!stock) return '';
     const fh = stock.finHealth || {};
@@ -1126,6 +1220,7 @@ export class GoodStockUI {
           <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
           <div class="sub-tabs" style="margin:0 0 10px 0;">
             <button type="button" class="sub-tab ${this.usDetailTab === 'ai_cal' ? 'active' : ''}" data-us-detail-tab="ai_cal">🤖 AI 估值校準</button>
+            <button type="button" class="sub-tab ${this.usDetailTab === 'dual_engine' ? 'active' : ''}" data-us-detail-tab="dual_engine">⚡ 雙引擎分流</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'health' ? 'active' : ''}" data-us-detail-tab="health">📊 五維體質</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'fairvalue' ? 'active' : ''}" data-us-detail-tab="fairvalue">💎 公允價模型</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'timemachine' ? 'active' : ''}" data-us-detail-tab="timemachine">⏳ 時光機驗證</button>
@@ -1141,11 +1236,13 @@ export class GoodStockUI {
 
           ${this.usDetailTab === 'ai_cal'
             ? this._renderStockAiCalibrationTab(stock, 'US')
-            : this.usDetailTab === 'timemachine'
-              ? this._renderTimeMachineBlock(stock, 'US', { embedded: true })
-              : this.usDetailTab === 'fairvalue'
-                ? this._renderUsFairValueBlock(stock)
-                : `
+            : this.usDetailTab === 'dual_engine'
+              ? this._renderDualEngineDetailTab(stock, 'US')
+              : this.usDetailTab === 'timemachine'
+                ? this._renderTimeMachineBlock(stock, 'US', { embedded: true })
+                : this.usDetailTab === 'fairvalue'
+                  ? this._renderUsFairValueBlock(stock)
+                  : `
           <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center; padding-top:12px;">
             <div style="display:flex; flex-direction:column; align-items:center;">
               ${this._renderUsRadarSvg(fh.dims, fh.prevDims)}
@@ -1284,7 +1381,14 @@ export class GoodStockUI {
         ? 'var(--accent-rose)'
         : 'var(--accent-amber)';
 
-    const sortedItems = this._sortUsSopItems(res.items);
+    const sortedAllItems = this._sortUsSopItems(res.items).map((s) => ({
+      ...s,
+      dualEngine: s.dualEngine || evaluateDualEngine(s, { market: 'US' })
+    }));
+    const usDeSummary = summarizeDualEngineUniverse(sortedAllItems, { market: 'US' });
+    const sortedItems = this.usDualEngineFilter === 'ALL'
+      ? sortedAllItems
+      : sortedAllItems.filter((s) => s.dualEngine?.verdict === this.usDualEngineFilter);
     const limit = this.pageLimit.us_sop || 50;
     const visibleItems = sortedItems.slice(0, limit);
 
@@ -1453,6 +1557,9 @@ export class GoodStockUI {
           </div>
         `}
       </div>
+
+      <!-- Dual-Engine Filter Bar (Parallel with US SOP) -->
+      ${this._renderDualEngineFilterBar('US', usDeSummary, this.usDualEngineFilter)}
 
       <!-- Full Candidate Table -->
       <div class="card">
@@ -1639,6 +1746,7 @@ export class GoodStockUI {
           <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
             <div class="sub-tabs" style="margin:0 0 10px 0;">
               <button type="button" class="sub-tab ${this.twModalTab === 'ai_cal' ? 'active' : ''}" data-tw-modal-tab="ai_cal">🤖 AI 估值校準</button>
+              <button type="button" class="sub-tab ${this.twModalTab === 'dual_engine' ? 'active' : ''}" data-tw-modal-tab="dual_engine">⚡ 雙引擎分流</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'fairvalue' ? 'active' : ''}" data-tw-modal-tab="fairvalue">💎 公允價與目標價</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'six' ? 'active' : ''}" data-tw-modal-tab="six">📊 完整財務健診</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'timemachine' ? 'active' : ''}" data-tw-modal-tab="timemachine">⏳ 時光機驗證</button>
@@ -1687,6 +1795,8 @@ export class GoodStockUI {
               ` : ''}
             ` : this.twModalTab === 'ai_cal' ? `
               ${this._renderStockAiCalibrationTab(stock, 'TW')}
+            ` : this.twModalTab === 'dual_engine' ? `
+              ${this._renderDualEngineDetailTab(stock, 'TW')}
             ` : this.twModalTab === 'six' ? `
               ${this._renderTradeActionBar(stock)}
               <div style="margin-top:10px;">
@@ -1712,9 +1822,17 @@ export class GoodStockUI {
       fairValueOverridesMap: this.twFvOverrides,
       limit: 20
     });
-    this.lastScreenerCodes = sop.items.map((s) => s.code);
+    const sopAllItems = sop.items.map((s) => ({
+      ...s,
+      dualEngine: s.dualEngine || evaluateDualEngine(s, { market: 'TW' })
+    }));
+    const twDeSummary = summarizeDualEngineUniverse(sopAllItems, { market: 'TW' });
+    const filteredSopItems = this.twDualEngineFilter === 'ALL'
+      ? sopAllItems
+      : sopAllItems.filter((s) => s.dualEngine?.verdict === this.twDualEngineFilter);
+    this.lastScreenerCodes = filteredSopItems.map((s) => s.code);
     const inspectedTw = this.twSopInspectCode
-      ? (sop.items.find((s) => s.code === this.twSopInspectCode) || null)
+      ? (sopAllItems.find((s) => s.code === this.twSopInspectCode) || null)
       : null;
 
     // Read Step 1 market temperature from TWSE Radar localStorage cache safely
@@ -1799,21 +1917,24 @@ export class GoodStockUI {
       <!-- Full-Market TW AI SOP Calibration & Preview -->
       ${this._renderAiSopCalibrationBlock('TW')}
 
+      <!-- Dual-Engine Filter Bar (Parallel with TW SOP) -->
+      ${this._renderDualEngineFilterBar('TW', twDeSummary, this.twDualEngineFilter)}
+
       <!-- Step 4 Actionable Candidate List -->
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap; gap:8px;">
           <div>
-            <div class="card-title">Step 4 · 精選候選清單（依綜合勝率評分排序，前 ${sop.items.length} 檔）</div>
+            <div class="card-title">Step 4 · 精選候選清單（依綜合勝率評分排序，顯示 ${filteredSopItems.length} 檔）</div>
             <div class="text-muted" style="font-size:12px; margin-top:2px;">
-              點選代號可看完整體質與估值；買進時可在「股票庫存」加上 <code>#四步SOP</code> 標籤追蹤策略勝率。
+              點選代號可看完整體質、雙引擎四層檢核表與估值；買進時可在「股票庫存」加上 <code>#四步SOP</code> 標籤追蹤策略勝率。
             </div>
           </div>
-          <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">共 ${sop.items.length} 檔</span>
+          <span class="pill" style="background:rgba(59,130,246,0.18); color:var(--accent-blue); font-weight:700;">共 ${filteredSopItems.length} 檔</span>
         </div>
 
-        ${sop.items.length === 0 ? `
+        ${filteredSopItems.length === 0 ? `
           <div class="text-muted" style="padding:28px; text-align:center;">
-            目前條件較嚴格，沒有符合的標的。建議取消勾選「Step 3 嚴格模式」或切換其他選股風格。
+            目前條件較嚴格，沒有符合的標的。建議切換雙引擎篩選為「全部」、取消勾選「Step 3 嚴格模式」或切換其他選股風格。
           </div>
         ` : `
           <div class="table-wrap">
@@ -1831,12 +1952,15 @@ export class GoodStockUI {
                 </tr>
               </thead>
               <tbody>
-                ${sop.items.map((s, idx) => `
+                ${filteredSopItems.map((s, idx) => `
                   <tr>
                     <td class="font-mono" style="font-weight:700; color:var(--text-muted);">#${idx + 1}</td>
                     <td>
                       <button type="button" data-tw-sop-inspect="${s.code}" class="font-mono" style="background:none; border:none; padding:0; cursor:pointer; color:var(--accent-blue); font-weight:700; text-align:left;">${s.code} ${s.name}</button>
-                      <div class="text-muted" style="font-size:11px;">${s.industry}</div>
+                      <div class="text-muted" style="font-size:11px; display:flex; align-items:center; gap:4px; flex-wrap:wrap; margin-top:2px;">
+                        <span>${s.industry}</span>
+                        ${s.dualEngine && s.dualEngine.verdict !== 'WAIT' ? `<span class="pill ${s.dualEngine.meta.tone === 'emerald' ? 'pill-emerald' : s.dualEngine.meta.tone === 'blue' ? 'pill-blue' : 'pill-amber'}" style="font-size:10px; padding:1px 5px;">${s.dualEngine.meta.short}</span>` : ''}
+                      </div>
                     </td>
                     <td class="font-mono" style="text-align:right;">
                       <span class="pill" style="background:rgba(16,185,129,0.18); color:var(--accent-emerald); font-weight:700;">${s.sopScore} 分</span>
@@ -3255,6 +3379,48 @@ export class GoodStockUI {
           if (this.screenerMode === 'us_sop') this.screenerMode = 'sop_guide';
         }
         rerender();
+      });
+    });
+
+    // Dual-Engine Filter Bar buttons (TW & US)
+    container.querySelectorAll('[data-de-filter]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mkt = btn.getAttribute('data-de-market') === 'US' ? 'US' : 'TW';
+        const val = btn.getAttribute('data-de-filter') || 'ALL';
+        if (mkt === 'US') this.usDualEngineFilter = val;
+        else this.twDualEngineFilter = val;
+        rerender();
+      });
+    });
+
+    // Dual-Engine AI Qualitative Review Prompt Copy button
+    container.querySelectorAll('[data-copy-de-prompt]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const code = btn.getAttribute('data-copy-de-prompt') || '';
+        const mkt = btn.getAttribute('data-copy-de-market') === 'US' ? 'US' : 'TW';
+        let target = null;
+        if (mkt === 'US') {
+          target = UsGoodStockCore.getEvaluatedStockByCode(code, this.usSopStyle, this.usFvOverrides[code])
+            || UsGoodStockCore.getRawStocks().find((s) => s.code === code)
+            || null;
+        } else {
+          target = GoodStockCore.getEnrichedUniverse(store.getState()).find((s) => String(s.code) === String(code)) || null;
+        }
+        if (!target) {
+          showToast('找不到個股資料，無法產生雙引擎 Prompt', 'error');
+          return;
+        }
+        const prompt = buildDualEngineAiPrompt(target, null, { market: mkt });
+        try {
+          if (navigator?.clipboard?.writeText) {
+            await navigator.clipboard.writeText(prompt);
+            showToast(`已複製 ${code} 雙引擎 AI 質化複核 Prompt，可直接貼給 AI 執行！`, 'success');
+          } else {
+            showToast('瀏覽器不支援自動複製，請從開發者工具或 CLI 取得 Prompt', 'warning');
+          }
+        } catch (_) {
+          showToast('剪貼簿權限受限，請重新點擊或使用 CLI 模式', 'warning');
+        }
       });
     });
 

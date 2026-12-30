@@ -9,6 +9,7 @@ fetch_all_tw_stocks.py
 import argparse
 import bisect
 import json
+import math
 import os
 import re
 import sys
@@ -130,6 +131,132 @@ def build_tw_event_backtest(quarters: list, price_rows: list) -> list:
                 rec[f"price{label}"] = round(p_n, 2)
                 rec[f"ret{label}"] = round(((p_n - p0) / p0) * 100.0, 2)
         out.append(rec)
+    return out
+
+
+def compute_tw_dual_engine_technicals(p_rows_sorted: list, quarters: list, current_pe=None) -> dict:
+    """Compute compact Dual-Engine technical & historical PE percentile indicators in memory (zero extra API calls)."""
+    if not p_rows_sorted:
+        return {}
+    closes = []
+    highs = []
+    lows = []
+    vols = []
+    dates = []
+    for r in p_rows_sorted:
+        c = to_float(r.get("close"), 0.0) or 0.0
+        if c <= 0:
+            continue
+        h = to_float(r.get("max"), c) or c
+        l = to_float(r.get("min"), c) or c
+        v = to_float(r.get("Trading_Volume"), 0.0) or 0.0
+        dt_str = str(r.get("date") or "")[:10]
+        closes.append(c)
+        highs.append(max(h, c))
+        lows.append(min(l, c))
+        vols.append(v)
+        dates.append(dt_str)
+
+    n = len(closes)
+    if n == 0:
+        return {}
+    price = closes[-1]
+    out = {}
+
+    if n >= 20:
+        ma20 = sum(closes[-20:]) / 20.0
+        out["ma20"] = round(ma20, 2)
+        var20 = sum((x - ma20) ** 2 for x in closes[-20:]) / 20.0
+        out["bbLower20"] = round(ma20 - 2.0 * math.sqrt(var20), 2)
+        prev20_h = highs[-21:-1] if n >= 21 else highs[-20:]
+        if prev20_h:
+            out["high20d"] = round(max(prev20_h), 2)
+        if n >= 21:
+            avg_v20 = sum(vols[-21:-1]) / 20.0
+            if avg_v20 > 0:
+                out["volRatio20d"] = round(vols[-1] / avg_v20, 2)
+    if n >= 50:
+        out["ma50"] = round(sum(closes[-50:]) / 50.0, 2)
+    if n >= 55:
+        prev55_h = highs[-56:-1] if n >= 56 else highs[-55:]
+        if prev55_h:
+            out["high55d"] = round(max(prev55_h), 2)
+    if n >= 60:
+        ma60 = sum(closes[-60:]) / 60.0
+        out["ma60"] = round(ma60, 2)
+        if ma60 > 0:
+            out["bias60dPct"] = round(((price - ma60) / ma60) * 100.0, 2)
+    if n >= 150:
+        out["ma150"] = round(sum(closes[-150:]) / 150.0, 2)
+    if n >= 200:
+        ma200 = sum(closes[-200:]) / 200.0
+        out["ma200"] = round(ma200, 2)
+        if n >= 220:
+            ma200_prev = sum(closes[-220:-20]) / 200.0
+            if ma200_prev > 0:
+                out["ma200Slope20d"] = round(((ma200 - ma200_prev) / ma200_prev) * 100.0, 2)
+
+    if n >= 20:
+        win_h = highs[-252:]
+        win_l = lows[-252:]
+        h52 = max(win_h)
+        l52 = min(win_l)
+        out["high52w"] = round(h52, 2)
+        out["low52w"] = round(l52, 2)
+        if h52 > 0:
+            out["drawdown52wPct"] = round(((price - h52) / h52) * 100.0, 2)
+        if l52 > 0:
+            out["above52wLowPct"] = round(((price - l52) / l52) * 100.0, 2)
+
+    # RSI(14)
+    if n >= 15:
+        gains = 0.0
+        losses = 0.0
+        for i in range(n - 14, n):
+            diff = closes[i] - closes[i - 1]
+            if diff > 0:
+                gains += diff
+            else:
+                losses += abs(diff)
+        avg_g = gains / 14.0
+        avg_l = losses / 14.0
+        out["rsi14"] = 100.0 if (avg_l == 0 and avg_g > 0) else (50.0 if avg_l == 0 else round(100.0 - 100.0 / (1.0 + avg_g / avg_l), 1))
+
+    # ATR(14) & ATR convergence ratio vs 60-day TR baseline
+    if n >= 15:
+        trs = []
+        start_tr = max(1, n - 60)
+        for i in range(start_tr, n):
+            tr = max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+            trs.append(tr)
+        if len(trs) >= 14:
+            atr14 = sum(trs[-14:]) / 14.0
+            out["atr14"] = round(atr14, 2)
+            base_tr = sum(trs) / len(trs)
+            if base_tr > 0:
+                out["atrRatio"] = round(atr14 / base_tr, 2)
+
+    # Historical PE percentile (using rolling 4Q TTM EPS vs historical prices at quarter announcement dates)
+    cur_pe = to_float(current_pe)
+    if cur_pe is not None and cur_pe > 0 and quarters and len(quarters) >= 5:
+        hist_pes = []
+        for idx_q in range(3, len(quarters)):
+            ttm_eps = sum(to_float(quarters[j].get("eps"), 0.0) or 0.0 for j in range(idx_q - 3, idx_q + 1))
+            if ttm_eps <= 0:
+                continue
+            ann = tw_quarter_announce_date(quarters[idx_q].get("q"))
+            if not ann:
+                continue
+            p_idx = bisect.bisect_left(dates, ann)
+            if p_idx < n and closes[p_idx] > 0:
+                # Sample up to 3 checkpoints around the quarter to build distribution
+                for off in (0, 20, 40):
+                    if p_idx + off < n and closes[p_idx + off] > 0:
+                        hist_pes.append(closes[p_idx + off] / ttm_eps)
+        if len(hist_pes) >= 6:
+            below = sum(1 for x in hist_pes if x <= cur_pe)
+            out["pe5yPct"] = round((below / len(hist_pes)) * 100.0, 1)
+
     return out
 
 
@@ -315,9 +442,27 @@ def main(argv=None):
         if len(prices) >= 10:
             out["ma10"] = round(sum(prices[-10:]) / 10.0, 2)
         if len(prices) >= 20:
-            out["ma20"] = round(sum(prices[-20:]) / 20.0, 2)
+            ma20 = sum(prices[-20:]) / 20.0
+            out["ma20"] = round(ma20, 2)
+            var20 = sum((x - ma20) ** 2 for x in prices[-20:]) / 20.0
+            out["bbLower20"] = round(ma20 - 2.0 * math.sqrt(var20), 2)
+            prev20 = prices[-21:-1] if len(prices) >= 21 else prices[-20:]
+            if prev20:
+                out["high20d"] = round(max(prev20), 2)
+            if len(vols) >= 21:
+                avg_v20 = sum(vols[-21:-1]) / 20.0
+                if avg_v20 > 0:
+                    out["volRatio20d"] = round(vols[-1] / avg_v20, 2)
+        if len(prices) >= 15:
+            gains = sum(max(0.0, prices[i] - prices[i - 1]) for i in range(len(prices) - 14, len(prices)))
+            losses = sum(max(0.0, prices[i - 1] - prices[i]) for i in range(len(prices) - 14, len(prices)))
+            avg_g, avg_l = gains / 14.0, losses / 14.0
+            out["rsi14"] = 100.0 if (avg_l == 0 and avg_g > 0) else (50.0 if avg_l == 0 else round(100.0 - 100.0 / (1.0 + avg_g / avg_l), 1))
         if len(prices) >= 60:
-            out["ma60"] = round(sum(prices[-60:]) / 60.0, 2)
+            ma60 = sum(prices[-60:]) / 60.0
+            out["ma60"] = round(ma60, 2)
+            if ma60 > 0:
+                out["bias60dPct"] = round(((prices[-1] - ma60) / ma60) * 100.0, 2)
         return out
 
     # 1. Refresh all TWSE + TPEx prices & valuation via free official OpenAPIs
@@ -435,8 +580,8 @@ def main(argv=None):
                 s["monthlyRevenues"] = m_revs
             if q_list:
                 s["quarters"] = q_list
-            # Fetch 3Y daily prices in memory when needed for recentPrices or Time Machine eventBacktest
-            if len(s.get("recentPrices") or []) < 60 or not s.get("eventBacktest"):
+            # Fetch 3Y daily prices in memory when needed for recentPrices, eventBacktest, or Dual-Engine long MAs
+            if len(s.get("recentPrices") or []) < 60 or not s.get("eventBacktest") or s.get("ma200") is None:
                 p_rows = fetch_finmind("TaiwanStockPrice", code, start_p_3y)
                 if p_rows:
                     p_rows_sorted = sorted(p_rows, key=lambda r: str(r.get("date") or ""))
@@ -444,6 +589,13 @@ def main(argv=None):
                         eb = build_tw_event_backtest(q_list or s.get("quarters") or [], p_rows_sorted)
                         if eb:
                             s["eventBacktest"] = eb
+                    de_tech = compute_tw_dual_engine_technicals(
+                        p_rows_sorted,
+                        q_list or s.get("quarters") or [],
+                        current_pe=s.get("pe")
+                    )
+                    if de_tech:
+                        s.update(de_tech)
                     recent_rows = p_rows_sorted[-65:]
                     rp = [round(float(r.get("close") or 0), 2) for r in recent_rows if float(r.get("close") or 0) > 0]
                     rv = [int(round(float(r.get("Trading_Volume") or 0) / 1000.0)) for r in recent_rows if float(r.get("close") or 0) > 0]

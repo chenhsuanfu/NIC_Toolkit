@@ -154,20 +154,116 @@ def _extract_close_series(df: Any, symbol: str, multi: bool) -> List[Tuple[str, 
         return []
 
 
-def compute_price_technicals(series: List[Tuple[str, float]]) -> Dict[str, Any]:
+def _extract_ohlcv_series(df: Any, symbol: str, multi: bool) -> List[Tuple[str, float, float, float, float]]:
+    """Extract sorted (YYYY-MM-DD, high, low, close, volume) tuples from a yfinance DataFrame."""
+    try:
+        if df is None or getattr(df, "empty", True):
+            return []
+        if multi:
+            if symbol not in df.columns.get_level_values(0):
+                return []
+            sub = df[symbol]
+        else:
+            sub = df
+        c_col = "Close" if "Close" in sub.columns else ("Adj Close" if "Adj Close" in sub.columns else None)
+        if c_col is None:
+            return []
+        closes = sub[c_col].dropna()
+        has_h = "High" in sub.columns
+        has_l = "Low" in sub.columns
+        has_v = "Volume" in sub.columns
+        out: List[Tuple[str, float, float, float, float]] = []
+        for idx, val in closes.items():
+            c = _to_float(val)
+            if c is None or c <= 0:
+                continue
+            h = _to_float(sub.at[idx, "High"]) if has_h else c
+            l = _to_float(sub.at[idx, "Low"]) if has_l else c
+            v = _to_float(sub.at[idx, "Volume"]) if has_v else 0.0
+            d_str = idx.strftime("%Y-%m-%d") if hasattr(idx, "strftime") else str(idx)[:10]
+            out.append((d_str, max(h or c, c), min(l or c, c), c, max(v or 0.0, 0.0)))
+        return out
+    except Exception:
+        return []
+
+
+def compute_price_technicals(
+    series: List[Tuple[str, float]],
+    ohlcv_series: Optional[List[Tuple[str, float, float, float, float]]] = None,
+) -> Dict[str, Any]:
     if not series:
         return {}
     closes = [p for _, p in series]
     last_date, price = series[-1]
     n = len(closes)
 
+    ma20 = sum(closes[-20:]) / 20.0 if n >= 20 else None
     ma50 = sum(closes[-50:]) / 50.0 if n >= 50 else None
+    ma60 = sum(closes[-60:]) / 60.0 if n >= 60 else None
+    ma150 = sum(closes[-150:]) / 150.0 if n >= 150 else None
     ma200 = sum(closes[-200:]) / 200.0 if n >= 200 else None
+    ma200_slope_20d = None
+    if n >= 220 and ma200 is not None:
+        ma200_prev = sum(closes[-220:-20]) / 200.0
+        if ma200_prev > 0:
+            ma200_slope_20d = ((ma200 - ma200_prev) / ma200_prev) * 100.0
+
     dist_ma50 = ((price - ma50) / ma50 * 100.0) if (ma50 and ma50 > 0) else None
     dist_ma200 = ((price - ma200) / ma200 * 100.0) if (ma200 and ma200 > 0) else None
+    bias_60d = ((price - ma60) / ma60 * 100.0) if (ma60 and ma60 > 0) else None
 
-    high_52w = max(closes[-252:]) if n >= 20 else None
+    bb_lower_20 = None
+    if n >= 20 and ma20 is not None:
+        var20 = sum((x - ma20) ** 2 for x in closes[-20:]) / 20.0
+        bb_lower_20 = ma20 - 2.0 * math.sqrt(var20)
+
+    # RSI(14)
+    rsi14 = None
+    if n >= 15:
+        gains = 0.0
+        losses = 0.0
+        for i in range(n - 14, n):
+            diff = closes[i] - closes[i - 1]
+            if diff > 0:
+                gains += diff
+            else:
+                losses += abs(diff)
+        avg_g = gains / 14.0
+        avg_l = losses / 14.0
+        rsi14 = 100.0 if (avg_l == 0 and avg_g > 0) else (50.0 if avg_l == 0 else (100.0 - 100.0 / (1.0 + avg_g / avg_l)))
+
+    # OHLCV-based highs, lows, ATR, volume ratio (gracefully falls back to closes if ohlcv_series omitted)
+    highs = [x[1] for x in ohlcv_series] if ohlcv_series and len(ohlcv_series) == n else closes
+    lows = [x[2] for x in ohlcv_series] if ohlcv_series and len(ohlcv_series) == n else closes
+    vols = [x[4] for x in ohlcv_series] if ohlcv_series and len(ohlcv_series) == n else []
+
+    high_52w = max(highs[-252:]) if n >= 20 else None
+    low_52w = min(lows[-252:]) if n >= 20 else None
     drawdown_52w = ((price - high_52w) / high_52w * 100.0) if (high_52w and high_52w > 0) else None
+    above_52w_low = ((price - low_52w) / low_52w * 100.0) if (low_52w and low_52w > 0) else None
+
+    high_20d = max(highs[-21:-1]) if n >= 21 else (max(highs[-20:]) if n >= 20 else None)
+    high_55d = max(highs[-56:-1]) if n >= 56 else (max(highs[-55:]) if n >= 55 else None)
+
+    vol_ratio_20d = None
+    if len(vols) >= 21:
+        avg_v20 = sum(vols[-21:-1]) / 20.0
+        if avg_v20 > 0:
+            vol_ratio_20d = vols[-1] / avg_v20
+
+    atr14 = None
+    atr_ratio = None
+    if n >= 15:
+        trs = []
+        start_tr = max(1, n - 60)
+        for i in range(start_tr, n):
+            tr = max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+            trs.append(tr)
+        if len(trs) >= 14:
+            atr14 = sum(trs[-14:]) / 14.0
+            base_tr = sum(trs) / len(trs)
+            if base_tr > 0:
+                atr_ratio = atr14 / base_tr
 
     ret_3m = ((price / closes[-64]) - 1.0) * 100.0 if n >= 64 and closes[-64] > 0 else None
     ret_6m = ((price / closes[-127]) - 1.0) * 100.0 if n >= 127 and closes[-127] > 0 else None
@@ -177,12 +273,26 @@ def compute_price_technicals(series: List[Tuple[str, float]]) -> Dict[str, Any]:
         "asOfDate": last_date,
         "price": _round_opt(price, 2),
         "change1dPct": _round_opt(ret_1d, 2),
+        "ma20": _round_opt(ma20, 2),
         "ma50": _round_opt(ma50, 2),
+        "ma60": _round_opt(ma60, 2),
+        "ma150": _round_opt(ma150, 2),
         "ma200": _round_opt(ma200, 2),
+        "ma200Slope20d": _round_opt(ma200_slope_20d, 2),
         "distMa50Pct": _round_opt(dist_ma50, 2),
         "distMa200Pct": _round_opt(dist_ma200, 2),
+        "bias60dPct": _round_opt(bias_60d, 2),
         "high52w": _round_opt(high_52w, 2),
+        "low52w": _round_opt(low_52w, 2),
         "drawdown52wPct": _round_opt(drawdown_52w, 2),
+        "above52wLowPct": _round_opt(above_52w_low, 2),
+        "rsi14": _round_opt(rsi14, 1),
+        "bbLower20": _round_opt(bb_lower_20, 2),
+        "atr14": _round_opt(atr14, 2),
+        "atrRatio": _round_opt(atr_ratio, 2),
+        "high20d": _round_opt(high_20d, 2),
+        "high55d": _round_opt(high_55d, 2),
+        "volRatio20d": _round_opt(vol_ratio_20d, 2),
         "ret3mPct": _round_opt(ret_3m, 2),
         "ret6mPct": _round_opt(ret_6m, 2),
         "aboveMa50": bool(ma50 is not None and price > ma50),
@@ -730,6 +840,7 @@ def _fetch_single_fundamentals(symbol: str, today: dt.date) -> Dict[str, Any]:
 
             fwd_pe = _to_float(info.get("forwardPE"))
             trail_pe = _to_float(info.get("trailingPE"))
+            pb_ratio = _to_float(info.get("priceToBook"))
             peg = _to_float(info.get("pegRatio"))
             if peg is None:
                 peg = _to_float(info.get("trailingPegRatio"))
@@ -757,6 +868,7 @@ def _fetch_single_fundamentals(symbol: str, today: dt.date) -> Dict[str, Any]:
                 "ruleOf40": _round_opt(rule_of_40, 2),
                 "forwardPe": _round_opt(fwd_pe, 2),
                 "trailingPe": _round_opt(trail_pe, 2),
+                "pb": _round_opt(pb_ratio, 2),
                 "pegRatio": _round_opt(peg, 2),
                 "debtToEquity": _round_opt(d2e_ratio, 2),
                 "nextEarningsDate": _parse_next_earnings_date(info, today),
@@ -871,8 +983,9 @@ def run_fetch(args: argparse.Namespace) -> Dict[str, Any]:
             )
             multi = len(batch) > 1
             for sym in batch:
-                ser = _extract_close_series(df, sym, multi=multi)
-                tech = compute_price_technicals(ser)
+                ohlcv = _extract_ohlcv_series(df, sym, multi=multi)
+                ser = [(d, c) for d, _, _, c, _ in ohlcv] if ohlcv else _extract_close_series(df, sym, multi=multi)
+                tech = compute_price_technicals(ser, ohlcv_series=ohlcv)
                 if tech.get("price") is not None:
                     price_map[sym] = tech
                     series_map[sym] = ser

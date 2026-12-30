@@ -12,6 +12,12 @@ import {
   parseAiSopCalibrationResponse,
   previewSopFilteredStocks
 } from './time-machine.js';
+import {
+  DUAL_ENGINE_META,
+  evaluateDualEngine,
+  summarizeDualEngineUniverse,
+  buildDualEngineAiPrompt
+} from './dual-engine.js';
 
 const TW_SOP_CALIBRATION_STORAGE_KEY = 'nic_goodstock_tw_sop_calibration_v1';
 
@@ -156,7 +162,24 @@ export const GoodStockCore = {
             volumeLots: u.volumeLots ?? 0,
             ma10: u.ma10 ?? null,
             ma20: u.ma20 ?? null,
+            ma50: u.ma50 ?? null,
             ma60: u.ma60 ?? null,
+            ma150: u.ma150 ?? null,
+            ma200: u.ma200 ?? null,
+            ma200Slope20d: u.ma200Slope20d ?? null,
+            high52w: u.high52w ?? null,
+            low52w: u.low52w ?? null,
+            drawdown52wPct: u.drawdown52wPct ?? null,
+            above52wLowPct: u.above52wLowPct ?? null,
+            rsi14: u.rsi14 ?? null,
+            bbLower20: u.bbLower20 ?? null,
+            atr14: u.atr14 ?? null,
+            atrRatio: u.atrRatio ?? null,
+            high20d: u.high20d ?? null,
+            high55d: u.high55d ?? null,
+            volRatio20d: u.volRatio20d ?? null,
+            bias60dPct: u.bias60dPct ?? null,
+            pe5yPct: u.pe5yPct ?? null,
             trustNet5d: u.trustNet5d ?? null,
             foreignNet5d: u.foreignNet5d ?? null,
             annualDividends: [],
@@ -186,7 +209,24 @@ export const GoodStockCore = {
           if (u.volumeLots != null) existing.volumeLots = u.volumeLots;
           if (u.ma10 != null) existing.ma10 = u.ma10;
           if (u.ma20 != null) existing.ma20 = u.ma20;
+          if (u.ma50 != null) existing.ma50 = u.ma50;
           if (u.ma60 != null) existing.ma60 = u.ma60;
+          if (u.ma150 != null) existing.ma150 = u.ma150;
+          if (u.ma200 != null) existing.ma200 = u.ma200;
+          if (u.ma200Slope20d != null) existing.ma200Slope20d = u.ma200Slope20d;
+          if (u.high52w != null) existing.high52w = u.high52w;
+          if (u.low52w != null) existing.low52w = u.low52w;
+          if (u.drawdown52wPct != null) existing.drawdown52wPct = u.drawdown52wPct;
+          if (u.above52wLowPct != null) existing.above52wLowPct = u.above52wLowPct;
+          if (u.rsi14 != null) existing.rsi14 = u.rsi14;
+          if (u.bbLower20 != null) existing.bbLower20 = u.bbLower20;
+          if (u.atr14 != null) existing.atr14 = u.atr14;
+          if (u.atrRatio != null) existing.atrRatio = u.atrRatio;
+          if (u.high20d != null) existing.high20d = u.high20d;
+          if (u.high55d != null) existing.high55d = u.high55d;
+          if (u.volRatio20d != null) existing.volRatio20d = u.volRatio20d;
+          if (u.bias60dPct != null) existing.bias60dPct = u.bias60dPct;
+          if (u.pe5yPct != null) existing.pe5yPct = u.pe5yPct;
           if (u.trustNet5d != null) existing.trustNet5d = u.trustNet5d;
           if (u.foreignNet5d != null) existing.foreignNet5d = u.foreignNet5d;
           if (u.finSyncedAt && existing.dataSource !== 'finmind-live') {
@@ -832,6 +872,23 @@ export const GoodStockCore = {
     }
     return res;
   },
+
+  /**
+   * ⚡ 台股雙引擎策略分流評估（逆勢左側 vs 順勢右側）
+   */
+  evaluateDualEngine(stock, opts = {}) {
+    return evaluateDualEngine(stock, { market: 'TW', ...opts });
+  },
+
+  buildDualEngineAiPrompt(stock, evalResult = null) {
+    return buildDualEngineAiPrompt(stock, evalResult, { market: 'TW' });
+  },
+
+  summarizeDualEngine(stocks) {
+    return summarizeDualEngineUniverse(stocks, { market: 'TW' });
+  },
+
+  DUAL_ENGINE_META,
 
   /**
    * 🤖 台股 SOP 參數校準 A/B 對照（供 AI 校準參數使用）
