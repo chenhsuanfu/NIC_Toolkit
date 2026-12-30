@@ -44,7 +44,11 @@ export const TOOLKIT_CAPABILITIES_SUMMARY = [
 export function buildStockPortfolioMetrics(state, opts = {}) {
   const maskAmounts = opts.maskAmounts !== false;
   const topN = Number.isFinite(Number(opts.topN)) && Number(opts.topN) > 0 ? Number(opts.topN) : 15;
-  const sopLookup = typeof opts.sopLookup === 'function' ? opts.sopLookup : null;
+  const portfolioIntel = opts.portfolioIntel || null;
+  const sopLookup = typeof opts.sopLookup === 'function'
+    ? opts.sopLookup
+    : (typeof portfolioIntel?.sopLookup === 'function' ? portfolioIntel.sopLookup : null);
+  const intelLookup = typeof portfolioIntel?.getHoldingIntel === 'function' ? portfolioIntel.getHoldingIntel : null;
 
   const summary = StockCore.getSummary(state || {});
   const overview = (state?.stock?.overview || []).filter((r) => r && r['代號'] && toNum(r['剩餘股數'], 0) > 0);
@@ -68,6 +72,7 @@ export function buildStockPortfolioMetrics(state, opts = {}) {
     const weightPct = totalMkt > 0 ? round2((mktTwd / totalMkt) * 100) : 0;
     const roiPct = costTwd > 0 ? round2((pnlTwd / costTwd) * 100) : 0;
     const sopSignal = sopLookup ? (sopLookup(code, market) || null) : null;
+    const hIntel = intelLookup ? intelLookup(code, market) : null;
 
     hhi += weightPct * weightPct;
     if (weightPct >= 5 && roiPct <= -15) losingHeavyCount += 1;
@@ -83,6 +88,14 @@ export function buildStockPortfolioMetrics(state, opts = {}) {
       roiPct
     };
     if (sopSignal) item.sopSignal = sopSignal;
+    if (hIntel) {
+      item.entityId = hIntel.entityId;
+      item.sector = hIntel.sector;
+      if (hIntel.score !== null) item.goodStockScore = `${hIntel.score}/${hIntel.scoreMax}`;
+      if (hIntel.marginOfSafetyPct !== null) item.marginOfSafetyPct = hIntel.marginOfSafetyPct;
+      if (hIntel.dualEngine?.verdict && hIntel.dualEngine.verdict !== 'WAIT') item.dualEngine = hIntel.dualEngine.verdict;
+      if (hIntel.hasRedAlert) item.redAlerts = hIntel.redAlerts.map((a) => a.reason);
+    }
     if (!maskAmounts) {
       item.marketTwd = Math.round(mktTwd);
       item.pnlTwd = Math.round(pnlTwd);
@@ -129,6 +142,16 @@ export function buildStockPortfolioMetrics(state, opts = {}) {
     riskBreakdown,
     topHoldings: items.slice(0, topN)
   };
+
+  if (portfolioIntel) {
+    metrics.entityConcentration = portfolioIntel.entityConcentration;
+    metrics.sectorExposure = (portfolioIntel.sectorExposure || []).map((s) => {
+      const out = { sector: s.sector, weightPct: s.weightPct, count: s.count };
+      if (!maskAmounts) out.marketTwd = s.marketTwd;
+      return out;
+    });
+    metrics.redAlertCount = portfolioIntel.redAlertCount || 0;
+  }
 
   if (!maskAmounts) {
     metrics.totalMarketTwd = summary.totalMarketTwd;
@@ -220,7 +243,9 @@ export function buildAiAdvisorPrompt(state, opts = {}) {
   const includeStock = scope === 'stock' || scope === 'cfo';
   const includeAsset = scope === 'asset' || scope === 'cfo';
 
-  const stockMetrics = includeStock ? buildStockPortfolioMetrics(state, { maskAmounts, sopLookup: opts.sopLookup }) : null;
+  const stockMetrics = includeStock
+    ? buildStockPortfolioMetrics(state, { maskAmounts, sopLookup: opts.sopLookup, portfolioIntel: opts.portfolioIntel })
+    : null;
   const assetMetrics = includeAsset ? buildAssetHealthMetrics(state, { maskAmounts, efConfig: opts.efConfig }) : null;
 
   const roleDesc = scope === 'stock'
@@ -575,7 +600,7 @@ export function renderAiAdvisorPanel(uiState, defaultScope = 'stock') {
 /**
  * Bind interactive events for the shared AI Advisor panel.
  */
-export function bindAiAdvisorPanel(container, uiState, { state, defaultScope = 'stock', sopLookup = null, efConfig = null, rerender, showToast }) {
+export function bindAiAdvisorPanel(container, uiState, { state, defaultScope = 'stock', sopLookup = null, portfolioIntel = null, getPortfolioIntel = null, efConfig = null, rerender, showToast }) {
   if (!container || !uiState) return;
   const getScope = () => (ADVISOR_SCOPES[uiState.scope] ? uiState.scope : defaultScope);
 
@@ -611,10 +636,12 @@ export function bindAiAdvisorPanel(container, uiState, { state, defaultScope = '
   if (copyBtn) {
     copyBtn.addEventListener('click', async () => {
       const scope = getScope();
+      const resolvedIntel = typeof getPortfolioIntel === 'function' ? getPortfolioIntel() : portfolioIntel;
       const { prompt } = buildAiAdvisorPrompt(state, {
         scope,
         maskAmounts: uiState.maskAmounts !== false,
-        sopLookup,
+        sopLookup: sopLookup || resolvedIntel?.sopLookup || null,
+        portfolioIntel: resolvedIntel,
         efConfig
       });
       try {

@@ -18,6 +18,7 @@ import {
   buildAiAdvisorPrompt,
   parseAiAdvisorResponse
 } from '../core/ai-advisor.js';
+import { analyzePortfolioIntel } from '../tools/stock-tracker/portfolio-intel.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -115,9 +116,15 @@ function main() {
 
   try {
     const { state } = loadSnapshot(opts.snapshotPath);
+    const twIdxPath = path.join(ROOT_DIR, 'tools', 'goodstock', 'tw-universe-index.json');
+    const usIdxPath = path.join(ROOT_DIR, 'tools', 'goodstock', 'us-universe-index.json');
+    const twStocks = fs.existsSync(twIdxPath) ? (JSON.parse(fs.readFileSync(twIdxPath, 'utf8')).stocks || []) : [];
+    const usStocks = fs.existsSync(usIdxPath) ? (JSON.parse(fs.readFileSync(usIdxPath, 'utf8')).stocks || []) : [];
+    const portfolioIntel = analyzePortfolioIntel(state, { twStocks, usStocks });
     const built = buildAiAdvisorPrompt(state, {
       scope: opts.scope,
-      maskAmounts: opts.maskAmounts
+      maskAmounts: opts.maskAmounts,
+      portfolioIntel
     });
 
     if (opts.dryRun) {

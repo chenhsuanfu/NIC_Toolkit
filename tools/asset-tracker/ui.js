@@ -1,6 +1,7 @@
 import { AssetCore, FS_SHEET_URL } from './core.js';
 import { bindTwoStepConfirm } from '../../core/nav-history.js';
 import { renderAiAdvisorPanel, bindAiAdvisorPanel } from '../../core/ai-advisor.js';
+import { analyzePortfolioIntel } from '../stock-tracker/portfolio-intel.js';
 
 const toNum = (v, fallback = 0) => {
   if (v === null || v === undefined || v === '') return fallback;
@@ -804,6 +805,7 @@ export class AssetTrackerUI {
     bindAiAdvisorPanel(container, this.aiAdvisorState, {
       state,
       defaultScope: 'asset',
+      getPortfolioIntel: () => analyzePortfolioIntel(store.getState()),
       efConfig: { mode: this.efMode, manualMonthly: this.efManualMonthly },
       rerender: () => this.render(container, store.getState(), store, showToast),
       showToast

@@ -1,5 +1,8 @@
 import { StockCore } from './core.js';
 import { renderAiAdvisorPanel, bindAiAdvisorPanel } from '../../core/ai-advisor.js';
+import { GoodStockCore } from '../goodstock/core.js';
+import { UsGoodStockCore } from '../goodstock/us-core.js';
+import { analyzePortfolioIntel } from './portfolio-intel.js';
 
 const toNum = (v, fallback = 0) => {
   if (v === null || v === undefined || v === '') return fallback;
@@ -28,6 +31,9 @@ export class StockTrackerUI {
     this.filterMarket = 'ALL';
     this.filterType = 'ALL';
     this.searchQuery = '';
+    this.onlyRedAlerts = false;
+    this._gsPreloadTriggered = false;
+    this._lastPortfolioIntel = null;
     this.showAddForm = false;
     this.aiAdvisorState = { scope: 'stock', open: true, maskAmounts: true, draft: '', error: '', activeReport: null };
 
@@ -204,7 +210,21 @@ export class StockTrackerUI {
   }
 
   render(container, state, store, showToast) {
+    // Non-blocking background preload of GoodStock TW & US indices for automatic cross-check & sector exposure
+    if (!this._gsPreloadTriggered && typeof window !== 'undefined' && typeof fetch === 'function') {
+      this._gsPreloadTriggered = true;
+      Promise.allSettled([
+        GoodStockCore.loadUniverseIndex(),
+        UsGoodStockCore.loadUniverseIndex()
+      ]).then(() => {
+        if (container && container.isConnected) {
+          this.render(container, store.getState(), store, showToast);
+        }
+      }).catch(() => {});
+    }
+
     const summary = StockCore.getSummary(state);
+    this._lastPortfolioIntel = analyzePortfolioIntel(state);
     const options = StockCore.getFormOptions(state);
     const holdings = StockCore.filterHoldings(state, {
       market: this.filterMarket,
@@ -621,10 +641,71 @@ export class StockTrackerUI {
     `;
   }
 
+  _renderPortfolioIntelDashboard(intel) {
+    if (!intel || intel.holdingCount === 0) return '';
+    const ec = intel.entityConcentration;
+    const hhiIncreased = intel.hhiDelta > 0;
+    const topSectors = (intel.sectorExposure || []).slice(0, 6);
+    const maxSecPct = Math.max(10, ...topSectors.map((s) => s.weightPct || 0));
+    const idxReady = intel.loaded.tw || intel.loaded.us;
+
+    return `
+      <div class="card" style="margin-bottom:14px; padding:12px 14px; border-left:3px solid ${intel.redAlertCount > 0 ? 'var(--accent-rose)' : 'var(--accent-blue)'};">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+            <strong style="font-size:13.5px;">🏢 實質公司歸戶與產業曝險儀表板</strong>
+            <span class="pill ${ec.entityHhi >= 2500 ? 'pill-rose' : ec.entityHhi >= 1500 ? 'pill-amber' : 'pill-emerald'}" style="font-size:11px;">
+              實質 Entity HHI: ${ec.entityHhi}${hhiIncreased ? ` (名目 ${intel.nominalHhi} → +${intel.hhiDelta})` : ''}
+            </span>
+            <span class="pill" style="font-size:11px;">實質 Top1 ${ec.top1WeightPct}% · Top3 ${ec.top3WeightPct}%</span>
+            ${intel.redAlertCount > 0
+              ? `<span class="pill pill-rose" style="font-size:11px; font-weight:700;">🔴 紅燈風控警示 ${intel.redAlertCount} 檔</span>`
+              : `<span class="pill pill-emerald" style="font-size:11px;">🟢 尚無紅燈風控警示</span>`}
+          </div>
+          <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:11.5px;">
+            ${idxReady
+              ? `<span class="pill pill-emerald" style="font-size:10.5px;">好股價連動：偏多 ${intel.sopCrossCheck.bullishCount} · 偏空 ${intel.sopCrossCheck.bearishCount}</span>`
+              : `<span class="pill" style="font-size:10.5px;">⏳ 正在背景載入好股價索引...</span>`}
+          </div>
+        </div>
+
+        ${intel.mergedEntities.length > 0 ? `
+          <div style="margin-bottom:10px; padding:7px 10px; border-radius:8px; background:rgba(245,158,11,0.08); border:1px solid rgba(245,158,11,0.28); font-size:12px;">
+            <strong>🔗 偵測到跨市場／雙類別實質歸戶合併：</strong>
+            ${intel.mergedEntities.map((m) => `<span class="pill pill-amber" style="margin-left:6px; font-size:11px;">${escapeHtml(m.entityName)} (${m.codes.join(' + ')}) ＝ <strong>${m.weightPct}%</strong></span>`).join('')}
+          </div>
+        ` : ''}
+
+        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(220px, 1fr)); gap:8px 16px;">
+          ${topSectors.map((sec) => {
+            const barW = Math.max(4, Math.min(100, (sec.weightPct / maxSecPct) * 100));
+            const isHot = sec.weightPct >= 40;
+            return `
+              <div style="font-size:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:3px;">
+                  <span style="font-weight:600;">${escapeHtml(sec.sector)} <span class="text-muted" style="font-size:11px;">(${sec.count}檔)</span></span>
+                  <span class="font-mono ${isHot ? 'text-rose' : ''}" style="font-weight:700;">${sec.weightPct}%</span>
+                </div>
+                <div style="height:7px; border-radius:4px; background:rgba(148,163,184,0.16); overflow:hidden;">
+                  <div style="height:100%; width:${barW.toFixed(1)}%; background:${isHot ? 'var(--accent-rose)' : 'var(--accent-blue)'}; border-radius:4px;"></div>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  }
+
   _renderHoldingsTab(rawHoldings, options, state) {
-    const holdings = this._sortHoldingsList(rawHoldings);
+    const intel = this._lastPortfolioIntel || analyzePortfolioIntel(state);
+    const filteredByAlert = this.onlyRedAlerts
+      ? rawHoldings.filter((r) => intel.getHoldingIntel(r['代號'], r['市場'])?.hasRedAlert)
+      : rawHoldings;
+    const holdings = this._sortHoldingsList(filteredByAlert);
     return `
       ${this._renderSelectedSymbolLotsPanel(state, options)}
+      ${this._renderPortfolioIntelDashboard(intel)}
 
       <div class="card">
         <div class="card-header" style="flex-wrap:wrap;">
@@ -638,6 +719,10 @@ export class StockTrackerUI {
               ${options.types.map((t) => `<option value="${t}" ${this.filterType === t ? 'selected' : ''}>${t}</option>`).join('')}
             </select>
             <input id="filter-query" type="search" class="form-control" style="width:150px; padding:5px 10px;" placeholder="搜尋代號..." value="${escapeHtml(this.searchQuery)}" />
+            <label style="display:flex; align-items:center; gap:5px; font-size:12px; cursor:pointer; padding:4px 9px; border-radius:8px; border:1px solid ${this.onlyRedAlerts ? 'var(--accent-rose)' : 'var(--border-color)'}; background:${this.onlyRedAlerts ? 'rgba(244,63,94,0.1)' : 'var(--bg-subtle)'};">
+              <input type="checkbox" id="filter-only-red-alerts" ${this.onlyRedAlerts ? 'checked' : ''} />
+              <span>🔴 只看紅燈警示 (${intel.redAlertCount})</span>
+            </label>
           </div>
           <div class="text-muted" style="font-size:12px;">
             點擊任一欄位標題可排序；點擊「代號」可展開該股分批庫存並指定出場
@@ -651,6 +736,33 @@ export class StockTrackerUI {
     `;
   }
 
+  _renderHoldingIntelCell(r) {
+    const hi = this._lastPortfolioIntel?.getHoldingIntel(r['代號'], r['市場']) || null;
+    if (!hi) return '<span class="text-muted" style="font-size:11px;">—</span>';
+    const parts = [];
+    if (hi.scoreLabel) {
+      const scoreTone = hi.sopSignal === 'bullish' ? 'pill-emerald' : hi.sopSignal === 'bearish' ? 'pill-rose' : '';
+      parts.push(`<span class="pill ${scoreTone}" style="font-size:10px; padding:1px 5px;">${hi.scoreLabel}</span>`);
+    }
+    if (hi.marginOfSafetyPct !== null) {
+      const mosTone = hi.marginOfSafetyPct >= 15 ? 'pill-emerald' : hi.marginOfSafetyPct < -15 ? 'pill-rose' : '';
+      const mosTxt = hi.marginOfSafetyPct >= 0 ? `折價${hi.marginOfSafetyPct}%` : `溢價${Math.abs(hi.marginOfSafetyPct)}%`;
+      parts.push(`<span class="pill ${mosTone}" style="font-size:10px; padding:1px 5px;">${mosTxt}</span>`);
+    }
+    if (hi.dualEngine && hi.dualEngine.verdict !== 'WAIT') {
+      const deTone = hi.dualEngine.tone === 'emerald' ? 'pill-emerald' : hi.dualEngine.tone === 'blue' ? 'pill-blue' : 'pill-amber';
+      parts.push(`<span class="pill ${deTone}" style="font-size:10px; padding:1px 5px;">${hi.dualEngine.short}</span>`);
+    }
+    if (hi.hasRedAlert) {
+      const reasonTitle = escapeHtml(hi.redAlerts.map((a) => a.reason).join('；'));
+      parts.push(`<span class="pill pill-rose" style="font-size:10px; padding:1px 5px; font-weight:700; cursor:help;" title="${reasonTitle}">🔴 警示</span>`);
+    }
+    if (parts.length === 0) {
+      return `<span class="text-muted" style="font-size:10.5px;">${escapeHtml(hi.sector)}</span>`;
+    }
+    return `<div style="display:flex; flex-wrap:wrap; gap:3px; align-items:center;">${parts.join('')}</div>`;
+  }
+
   _renderHoldingsTableAndCards(holdings) {
     return `
       <div class="table-wrap desktop-table-only">
@@ -659,6 +771,7 @@ export class StockTrackerUI {
             <tr>
               ${this._sortTh('holdings', 'code', '代號 (點擊看批次)', 'asc')}
               ${this._sortTh('holdings', 'type', '類型', 'asc')}
+              <th>好股價體質／警示</th>
               ${this._sortTh('holdings', 'shares', '股數', 'desc', 'right')}
               ${this._sortTh('holdings', 'avgCost', '均價 (原幣)', 'desc', 'right')}
               ${this._sortTh('holdings', 'price', '現價 (原幣)', 'desc', 'right')}
@@ -683,12 +796,13 @@ export class StockTrackerUI {
                 priceStatusHtml = `<div style="font-size:10px; color:var(--accent-amber); line-height:1.2; margin-top:2px;" title="${priceMeta.reason || '未取得新報價，維持原價'}">⚠ 未更新</div>`;
               }
               const isSelected = this.selectedSymbol === sym;
+              const hi = this._lastPortfolioIntel?.getHoldingIntel(sym, r['市場']) || null;
               const pnl = toNum(r['未實現(TWD)'], 0);
               const roi = toRatio(r['報酬率']);
               const cls = pnl >= 0 ? 'text-emerald' : 'text-rose';
               const sign = pnl >= 0 ? '+' : '';
               return `
-                <tr data-click-symbol="${sym}" style="cursor:pointer; ${isSelected ? 'background:var(--accent-blue-soft);' : ''}">
+                <tr data-click-symbol="${sym}" style="cursor:pointer; ${isSelected ? 'background:var(--accent-blue-soft);' : (hi?.hasRedAlert ? 'background:rgba(244,63,94,0.06);' : '')}">
                   <td>
                     <div style="display:flex; align-items:center; gap:6px;">
                       <span class="font-mono" style="font-weight:700; color:var(--accent-blue);">${sym}</span>
@@ -696,6 +810,7 @@ export class StockTrackerUI {
                     </div>
                   </td>
                   <td><span class="pill">${r['類型'] || '-'}</span></td>
+                  <td>${this._renderHoldingIntelCell(r)}</td>
                   <td class="font-mono" style="text-align:right;">${fmtDec(r['剩餘股數'], 0)}</td>
                   <td class="font-mono text-muted" style="text-align:right;">${fmtDec(r['平均成本(原幣)'])}</td>
                   <td class="font-mono" style="text-align:right; font-weight:600;">
@@ -738,6 +853,7 @@ export class StockTrackerUI {
                   <span class="font-mono mask-amount" style="font-weight:700;">市值 $${fmtInt(r['市值(TWD)'])}</span>
                   <span class="font-mono mask-amount ${cls}" style="font-weight:700;">${sign}$${fmtInt(pnl)}</span>
                 </div>
+                <div style="margin-top:4px;">${this._renderHoldingIntelCell(r)}</div>
               </summary>
               <div class="m-stock-detail">
                   <div><span class="text-muted">現價：</span><span class="font-mono">${fmtDec(r['現價(原幣)'])}</span></div>
@@ -1324,9 +1440,17 @@ export class StockTrackerUI {
     bindAiAdvisorPanel(container, this.aiAdvisorState, {
       state,
       defaultScope: 'stock',
+      getPortfolioIntel: () => this._lastPortfolioIntel || analyzePortfolioIntel(store.getState()),
       rerender: () => this.render(container, store.getState(), store, showToast),
       showToast
     });
+    const redAlertCb = container.querySelector('#filter-only-red-alerts');
+    if (redAlertCb) {
+      redAlertCb.addEventListener('change', () => {
+        this.onlyRedAlerts = Boolean(redAlertCb.checked);
+        this.render(container, store.getState(), store, showToast);
+      });
+    }
     container.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.activeTab = btn.getAttribute('data-tab');
