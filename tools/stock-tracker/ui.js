@@ -29,7 +29,7 @@ export class StockTrackerUI {
     this.filterType = 'ALL';
     this.searchQuery = '';
     this.showAddForm = false;
-    this.aiAdvisorState = { scope: 'stock', open: false, maskAmounts: true, draft: '', error: '', activeReport: null };
+    this.aiAdvisorState = { scope: 'stock', open: true, maskAmounts: true, draft: '', error: '', activeReport: null };
 
     // Rebalance state
     this.rebalancePool = '進攻型';
@@ -286,6 +286,7 @@ export class StockTrackerUI {
       <!-- Sub-navigation & Quick Action Toolbar -->
       <div class="action-toolbar">
         <div class="tabs-bar" style="margin-bottom:0; border-bottom:none;">
+          <button class="tab-btn ${this.activeTab === 'ai_advisor' ? 'active' : ''}" data-tab="ai_advisor">🤖 AI 評估顧問</button>
           <button class="tab-btn ${this.activeTab === 'holdings' ? 'active' : ''}" data-tab="holdings">持倉總覽 (${holdings.length})</button>
           <button class="tab-btn ${this.activeTab === 'trades' ? 'active' : ''}" data-tab="trades">交易紀錄</button>
           <button class="tab-btn ${this.activeTab === 'rebalance' ? 'active' : ''}" data-tab="rebalance">權重配置與再平衡</button>
@@ -305,11 +306,9 @@ export class StockTrackerUI {
       <!-- Collapsible New Stock Entry Form -->
       ${this.showAddForm ? this._renderAddTradeModal(options) : ''}
 
-      <!-- Shared AI Portfolio & CFO Advisor Panel -->
-      ${renderAiAdvisorPanel(this.aiAdvisorState, 'stock')}
-
       <!-- Active Tab View -->
       <div id="stock-tab-body">
+        ${this.activeTab === 'ai_advisor' ? renderAiAdvisorPanel(this.aiAdvisorState, 'stock') : ''}
         ${this.activeTab === 'holdings' ? this._renderHoldingsTab(holdings, options, state) : ''}
         ${this.activeTab === 'trades' ? this._renderTradesTab(state) : ''}
         ${this.activeTab === 'rebalance' ? this._renderRebalanceTab(state) : ''}
