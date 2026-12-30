@@ -1846,6 +1846,48 @@ export class GoodStockUI {
 
             ${this.twModalTab === 'fairvalue' ? `
               ${this._renderTwFairValueBanner(stock)}
+              ${target1Y?.lines?.length ? `
+                <div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+                  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+                    <strong style="font-size:12px;">🎯 1 年期目標價區間（TTM EPS $${fmtFixed(target1Y.ttmEps, 2)}）</strong>
+                    ${fromFvPe ? `<span class="pill pill-blue" style="font-size:10.5px;">✨ 已套用自訂合理 PE (${savedPe}x)</span>` : ''}
+                  </div>
+                  <div class="table-wrap">
+                    <table class="data-table" style="font-size:11.5px;">
+                      <thead>
+                        <tr>
+                          <th>本益比 (PE)</th>
+                          <th style="text-align:right;">悲觀價</th>
+                          <th style="text-align:right;">中性價</th>
+                          <th style="text-align:right;">樂觀價</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${(() => {
+                          const byPe = new Map();
+                          for (const ln of target1Y.lines) {
+                            const peKey = ln.pe;
+                            if (!byPe.has(peKey)) byPe.set(peKey, { pe: peKey, pessimistic: null, neutral: null, optimistic: null });
+                            const row = byPe.get(peKey);
+                            if (ln.scenario === '悲觀') row.pessimistic = ln.targetPrice;
+                            else if (ln.scenario === '中性') row.neutral = ln.targetPrice;
+                            else if (ln.scenario === '樂觀') row.optimistic = ln.targetPrice;
+                          }
+                          return Array.from(byPe.values()).map((row) => `
+                            <tr>
+                              <td class="font-mono" style="font-weight:700;">${row.pe}x</td>
+                              <td class="font-mono" style="text-align:right;">$${fmtNum(row.pessimistic, 1)}</td>
+                              <td class="font-mono" style="text-align:right; font-weight:700; color:var(--accent-blue);">$${fmtNum(row.neutral, 1)}</td>
+                              <td class="font-mono text-emerald" style="text-align:right;">$${fmtNum(row.optimistic, 1)}</td>
+                            </tr>
+                          `).join('');
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ` : ''}
+              ${this._renderCompactTwPriceTrendCard(stock)}
             ` : this.twModalTab === 'ai_cal' ? `
               ${this._renderStockAiCalibrationTab(stock, 'TW')}
             ` : this.twModalTab === 'dual_engine' ? `
@@ -1860,9 +1902,76 @@ export class GoodStockUI {
             ` : `
               ${this._renderFinancialReportBlock(stock, q8, q8Desc, m36, m12Desc)}
             `}
-            ${this.twModalTab === 'fairvalue' ? `<div style="margin-top:12px;">${this._renderTargetPriceBlock(stock, target1Y)}</div>` : ''}
           </div>
         </div>
+      </div>
+    `;
+  }
+
+  _renderCompactTwPriceTrendCard(stock) {
+    const rawDaily = Array.isArray(stock?.recentPrices)
+      ? stock.recentPrices.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0)
+      : [];
+    const rawMonthly = Array.isArray(stock?.priceHistory)
+      ? stock.priceHistory.map((p) => Number(p?.close)).filter((v) => Number.isFinite(v) && v > 0)
+      : [];
+    const series = rawDaily.length >= 2 ? rawDaily : rawMonthly;
+    if (series.length < 2) {
+      return `
+        <div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color); font-size:12px;" class="text-muted">
+          📈 股價走勢圖：尚無足夠歷史價位資料
+        </div>
+      `;
+    }
+
+    const fvEval = GoodStockCore.estimateTwFairValue(stock, this.twFvOverrides?.[stock.code] || {});
+    const fairVal = fvEval?.applicable && isFiniteNum(fvEval.fairValue) ? Number(fvEval.fairValue) : null;
+    const latestPrice = series[series.length - 1];
+    const firstPrice = series[0];
+    const chgPct = firstPrice > 0 ? ((latestPrice - firstPrice) / firstPrice) * 100 : 0;
+
+    const allVals = fairVal !== null ? [...series, fairVal] : series;
+    const minV = Math.min(...allVals) * 0.96;
+    const maxV = Math.max(...allVals) * 1.04;
+    const spanV = Math.max(1e-6, maxV - minV);
+
+    const W = 560, H = 170, padL = 48, padR = 14, padT = 16, padB = 22;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const xAt = (i) => padL + (i / (series.length - 1)) * plotW;
+    const yAt = (v) => padT + plotH - ((v - minV) / spanV) * plotH;
+
+    const pts = series.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
+    const areaPts = `${padL},${padT + plotH} ${pts} ${(padL + plotW).toFixed(1)},${padT + plotH}`;
+    const fvY = fairVal !== null ? yAt(fairVal) : null;
+    const lineColor = chgPct >= 0 ? 'var(--accent-emerald, #10b981)' : 'var(--accent-rose, #f43f5e)';
+
+    return `
+      <div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
+        <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
+          <strong style="font-size:12px;">📈 近期股價走勢圖（近 ${series.length} ${rawDaily.length >= 2 ? '個交易日' : '個月'}）</strong>
+          <div style="display:flex; gap:6px; align-items:center; font-size:11px;">
+            <span class="pill ${chgPct >= 0 ? 'pill-emerald' : 'pill-rose'} font-mono">區間 ${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(1)}%</span>
+            ${fairVal !== null ? `<span class="pill pill-blue font-mono">公允價 $${fmtNum(fairVal, 1)}</span>` : ''}
+          </div>
+        </div>
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; max-height:190px; display:block;">
+          ${[0, 0.5, 1].map((t) => {
+            const val = minV + spanV * t;
+            const y = yAt(val);
+            return `
+              <line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--border-color)" stroke-dasharray="3,3" />
+              <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="10">${Math.round(val)}</text>
+            `;
+          }).join('')}
+          ${fvY !== null ? `
+            <line x1="${padL}" y1="${fvY.toFixed(1)}" x2="${W - padR}" y2="${fvY.toFixed(1)}" stroke="var(--accent-blue, #3b82f6)" stroke-width="1.5" stroke-dasharray="5,4" />
+            <text x="${W - padR - 2}" y="${(fvY - 4).toFixed(1)}" text-anchor="end" fill="var(--accent-blue, #3b82f6)" font-size="10" font-weight="700">合理公允價 $${fmtNum(fairVal, 1)}</text>
+          ` : ''}
+          <polygon points="${areaPts}" fill="${chgPct >= 0 ? 'rgba(16,185,129,0.10)' : 'rgba(244,63,94,0.10)'}" />
+          <polyline fill="none" stroke="${lineColor}" stroke-width="2.2" points="${pts}" />
+          <circle cx="${xAt(series.length - 1).toFixed(1)}" cy="${yAt(latestPrice).toFixed(1)}" r="3.5" fill="${lineColor}" />
+        </svg>
       </div>
     `;
   }
