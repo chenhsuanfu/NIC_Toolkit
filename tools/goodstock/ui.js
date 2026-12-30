@@ -1863,14 +1863,25 @@ export class GoodStockUI {
                         </tr>
                       </thead>
                       <tbody>
-                        ${target1Y.lines.map((ln) => `
-                          <tr>
-                            <td class="font-mono" style="font-weight:700;">${ln.pe}x</td>
-                            <td class="font-mono" style="text-align:right;">$${fmtNum(ln.pessimistic, 1)}</td>
-                            <td class="font-mono" style="text-align:right; font-weight:700; color:var(--accent-blue);">$${fmtNum(ln.neutral, 1)}</td>
-                            <td class="font-mono text-emerald" style="text-align:right;">$${fmtNum(ln.optimistic, 1)}</td>
-                          </tr>
-                        `).join('')}
+                        ${(() => {
+                          const byPe = new Map();
+                          for (const ln of target1Y.lines) {
+                            const peKey = ln.pe;
+                            if (!byPe.has(peKey)) byPe.set(peKey, { pe: peKey, pessimistic: null, neutral: null, optimistic: null });
+                            const row = byPe.get(peKey);
+                            if (ln.scenario === '悲觀') row.pessimistic = ln.targetPrice;
+                            else if (ln.scenario === '中性') row.neutral = ln.targetPrice;
+                            else if (ln.scenario === '樂觀') row.optimistic = ln.targetPrice;
+                          }
+                          return Array.from(byPe.values()).map((row) => `
+                            <tr>
+                              <td class="font-mono" style="font-weight:700;">${row.pe}x</td>
+                              <td class="font-mono" style="text-align:right;">$${fmtNum(row.pessimistic, 1)}</td>
+                              <td class="font-mono" style="text-align:right; font-weight:700; color:var(--accent-blue);">$${fmtNum(row.neutral, 1)}</td>
+                              <td class="font-mono text-emerald" style="text-align:right;">$${fmtNum(row.optimistic, 1)}</td>
+                            </tr>
+                          `).join('');
+                        })()}
                       </tbody>
                     </table>
                   </div>
