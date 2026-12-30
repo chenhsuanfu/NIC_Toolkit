@@ -1101,6 +1101,7 @@ export class GoodStockUI {
 
           <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
           <div class="sub-tabs" style="margin:0 0 10px 0;">
+            <button type="button" class="sub-tab ${this.usDetailTab === 'ai_cal' ? 'active' : ''}" data-us-detail-tab="ai_cal">🤖 AI 校準</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'health' ? 'active' : ''}" data-us-detail-tab="health">📊 五維體質</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'fairvalue' ? 'active' : ''}" data-us-detail-tab="fairvalue">💎 公允價模型</button>
             <button type="button" class="sub-tab ${this.usDetailTab === 'timemachine' ? 'active' : ''}" data-us-detail-tab="timemachine">⏳ 時光機驗證</button>
@@ -1114,11 +1115,13 @@ export class GoodStockUI {
             </div>
           ` : ''}
 
-          ${this.usDetailTab === 'timemachine'
-            ? this._renderTimeMachineBlock(stock, 'US', { embedded: true })
-            : this.usDetailTab === 'fairvalue'
-              ? this._renderUsFairValueBlock(stock)
-              : `
+          ${this.usDetailTab === 'ai_cal'
+            ? this._renderStockAiCalibrationTab(stock, 'US')
+            : this.usDetailTab === 'timemachine'
+              ? this._renderTimeMachineBlock(stock, 'US', { embedded: true })
+              : this.usDetailTab === 'fairvalue'
+                ? this._renderUsFairValueBlock(stock)
+                : `
           <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center; padding-top:12px;">
             <div style="display:flex; flex-direction:column; align-items:center;">
               ${this._renderUsRadarSvg(fh.dims, fh.prevDims)}
@@ -1280,6 +1283,8 @@ export class GoodStockUI {
 
     return `
       ${headerBar}
+
+      ${this._renderAiSopCalibrationBlock('US')}
 
       <!-- Step 0: US Market Regime Dashboard -->
       <div class="grid-kpi" style="margin-bottom:14px;">
@@ -1608,6 +1613,7 @@ export class GoodStockUI {
           <div style="flex:1; overflow-y:auto; padding:12px 14px 16px;">
             <div class="sub-tabs" style="margin:0 0 10px 0;">
               <button type="button" class="sub-tab ${this.twModalTab === 'fairvalue' ? 'active' : ''}" data-tw-modal-tab="fairvalue">💎 公允價與目標價</button>
+              <button type="button" class="sub-tab ${this.twModalTab === 'ai_cal' ? 'active' : ''}" data-tw-modal-tab="ai_cal">🤖 AI 校準</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'six' ? 'active' : ''}" data-tw-modal-tab="six">📊 六大指標與地雷</button>
               <button type="button" class="sub-tab ${this.twModalTab === 'financials' ? 'active' : ''}" data-tw-modal-tab="financials">📈 8季財報與月營收</button>
             </div>
@@ -1652,22 +1658,40 @@ export class GoodStockUI {
                   </div>
                 </div>
               ` : ''}
+            ` : this.twModalTab === 'ai_cal' ? `
+              ${this._renderStockAiCalibrationTab(stock, 'TW')}
             ` : this.twModalTab === 'six' ? `
               ${this._renderTradeActionBar(stock)}
               <div style="margin-top:10px; display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:10px;">
                 <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
-                  <div style="font-size:12.5px; font-weight:700; margin-bottom:6px;">
+                  <div style="font-size:12.5px; font-weight:700; margin-bottom:8px;">
                     📊 財務六大指標（均分 ${fmtFixed(avgSix, 2)} / 4.0）
                     ${this._renderDeltaBadge(stock.sixEval?.deltaMoM, '月 ')}
                     ${this._renderDeltaBadge(stock.sixEval?.deltaQoQ, '季 ')}
                   </div>
-                  <div style="display:flex; flex-direction:column; gap:5px; font-size:12px;">
-                    ${sixScores.map((sc) => `
-                      <div style="display:flex; justify-content:space-between; align-items:center; padding:4px 6px; border-radius:6px; background:var(--bg-elevated, rgba(255,255,255,0.02));">
-                        <span>${sc.label || sc.key}</span>
-                        <span class="font-mono" style="font-weight:700;">${fmtFixed(sc.score, 1)} / 4</span>
-                      </div>
-                    `).join('')}
+                  <div style="display:flex; flex-direction:column; gap:7px; font-size:12px;">
+                    ${sixScores.map((sc) => {
+                      const val = isFiniteNum(sc.score) ? Number(sc.score) : null;
+                      const pct = val !== null ? Math.max(0, Math.min(100, (val / 4) * 100)) : 0;
+                      const barColor = val === null
+                        ? 'var(--border-color)'
+                        : val >= 3.0
+                          ? 'var(--accent-emerald, #10b981)'
+                          : val >= 2.0
+                            ? 'var(--accent-amber, #f59e0b)'
+                            : 'var(--accent-rose, #f43f5e)';
+                      return `
+                        <div style="padding:5px 7px; border-radius:6px; background:var(--bg-elevated, rgba(255,255,255,0.02));">
+                          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+                            <span>${sc.label || sc.key}</span>
+                            <span class="font-mono" style="font-weight:700; color:${barColor};">${val !== null ? `${fmtFixed(val, 1)} / 4` : '不評分'}</span>
+                          </div>
+                          <div style="height:6px; border-radius:999px; background:rgba(148,163,184,0.18); overflow:hidden;">
+                            <div style="width:${pct}%; height:100%; border-radius:999px; background:${barColor}; transition:width 0.2s ease;"></div>
+                          </div>
+                        </div>
+                      `;
+                    }).join('')}
                   </div>
                 </div>
                 <div style="padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
@@ -1841,6 +1865,9 @@ export class GoodStockUI {
           </div>
         </div>
       </div>
+
+      <!-- Full-Market TW AI SOP Calibration & Preview -->
+      ${this._renderAiSopCalibrationBlock('TW')}
 
       <!-- Step 4 Actionable Candidate List -->
       ${inspectedTw ? this._renderTwSopInspectModal(inspectedTw, sop.items.map((x) => x.code)) : ''}
@@ -4610,7 +4637,6 @@ export class GoodStockUI {
         </div>
 
         ${this._renderSopAccuracySummary(sopAcc, marketAcc, isUs)}
-        ${this._renderAiSopCalibrationBlock(market)}
 
         ${!report.hasPriceBacktest ? `
           <div style="padding:10px 12px; border-radius:8px; background:rgba(245,158,11,0.12); border:1px solid rgba(245,158,11,0.35); font-size:12px; margin-bottom:12px;">
@@ -4775,6 +4801,27 @@ export class GoodStockUI {
             ℹ️ ${sopAcc?.disclaimer || '歷史回測僅反映過去股性貼合度，不代表未來績效。'}
           </div>
         </div>
+      </div>
+    `;
+  }
+
+  /**
+   * 🤖 Dedicated per-stock AI Calibration & Valuation Tab inside TW/US Stock Modals
+   */
+  _renderStockAiCalibrationTab(stock, market = 'TW') {
+    if (!stock) return '';
+    const isUs = market === 'US';
+    const sopAcc = isUs
+      ? UsGoodStockCore.getSopAccuracy(stock, { horizon: this.tmHorizon })
+      : GoodStockCore.getSopAccuracy(stock, { horizon: this.tmHorizon });
+    const marketAcc = isUs
+      ? UsGoodStockCore.getMarketSopAccuracy({ horizon: this.tmHorizon })
+      : GoodStockCore.getMarketSopAccuracy({ horizon: this.tmHorizon });
+    return `
+      <div style="display:flex; flex-direction:column; gap:10px; margin-top:4px;">
+        ${typeof this._renderAiValuationCard === 'function' ? this._renderAiValuationCard(isUs ? 'US' : 'TW', stock.code) : ''}
+        ${this._renderSopAccuracySummary(sopAcc, marketAcc, isUs)}
+        ${this._renderAiSopCalibrationBlock(isUs ? 'US' : 'TW')}
       </div>
     `;
   }
