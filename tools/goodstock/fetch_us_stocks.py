@@ -298,6 +298,7 @@ def compute_price_technicals(
         "aboveMa50": bool(ma50 is not None and price > ma50),
         "aboveMa200": bool(ma200 is not None and price > ma200),
         "maBullishAligned": bool(ma50 is not None and ma200 is not None and price > ma50 > ma200),
+        "recentPrices": [round(p, 2) for p in closes[-60:]],
     }
 
 

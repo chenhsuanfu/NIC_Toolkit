@@ -1324,7 +1324,7 @@ export class GoodStockUI {
               : this.usDetailTab === 'timemachine'
                 ? this._renderTimeMachineBlock(stock, 'US', { embedded: true })
                 : this.usDetailTab === 'fairvalue'
-                  ? this._renderUsFairValueBlock(stock)
+                  ? `${this._renderUsFairValueBlock(stock)}${this._renderCompactPriceTrendCard(stock, 'US')}`
                   : `
           <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:14px; align-items:center; padding-top:12px;">
             <div style="display:flex; flex-direction:column; align-items:center;">
@@ -1887,7 +1887,7 @@ export class GoodStockUI {
                   </div>
                 </div>
               ` : ''}
-              ${this._renderCompactTwPriceTrendCard(stock)}
+              ${this._renderCompactPriceTrendCard(stock, 'TW')}
             ` : this.twModalTab === 'ai_cal' ? `
               ${this._renderStockAiCalibrationTab(stock, 'TW')}
             ` : this.twModalTab === 'dual_engine' ? `
@@ -1908,7 +1908,8 @@ export class GoodStockUI {
     `;
   }
 
-  _renderCompactTwPriceTrendCard(stock) {
+  _renderCompactPriceTrendCard(stock, market = 'TW') {
+    const isUs = market === 'US';
     const rawDaily = Array.isArray(stock?.recentPrices)
       ? stock.recentPrices.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0)
       : [];
@@ -1919,23 +1920,30 @@ export class GoodStockUI {
     if (series.length < 2) {
       return `
         <div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color); font-size:12px;" class="text-muted">
-          📈 股價走勢圖：尚無足夠歷史價位資料
+          📈 股價走勢與引擎 A 金字塔安全邊際圖：${isUs ? '尚無近 60 日走勢資料，請觸發「⚡ 觸發美股更新」以自動載入。' : '尚無足夠歷史價位資料'}
         </div>
       `;
     }
 
-    const fvEval = GoodStockCore.estimateTwFairValue(stock, this.twFvOverrides?.[stock.code] || {});
+    const fvEval = isUs
+      ? (stock?.fairValueModel || estimateMorningstarFairValue(stock, this.usFvOverrides?.[stock.code] || {}))
+      : GoodStockCore.estimateTwFairValue(stock, this.twFvOverrides?.[stock.code] || {});
     const fairVal = fvEval?.applicable && isFiniteNum(fvEval.fairValue) ? Number(fvEval.fairValue) : null;
     const latestPrice = series[series.length - 1];
     const firstPrice = series[0];
     const chgPct = firstPrice > 0 ? ((latestPrice - firstPrice) / firstPrice) * 100 : 0;
 
-    const allVals = fairVal !== null ? [...series, fairVal] : series;
+    // Engine A Pyramid 30/30/40 Margin of Safety Zones anchored to Fair Value (-15% -> -8% -> -15%)
+    const a1 = fairVal !== null ? Math.round(fairVal * 0.85 * 10) / 10 : null;
+    const a2 = a1 !== null ? Math.round(a1 * 0.92 * 10) / 10 : null;
+    const a3 = a1 !== null ? Math.round(a1 * 0.85 * 10) / 10 : null;
+
+    const allVals = fairVal !== null ? [...series, fairVal, a3] : series;
     const minV = Math.min(...allVals) * 0.96;
     const maxV = Math.max(...allVals) * 1.04;
     const spanV = Math.max(1e-6, maxV - minV);
 
-    const W = 560, H = 170, padL = 48, padR = 14, padT = 16, padB = 22;
+    const W = 560, H = 195, padL = 48, padR = 14, padT = 16, padB = 22;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
     const xAt = (i) => padL + (i / (series.length - 1)) * plotW;
@@ -1944,18 +1952,29 @@ export class GoodStockUI {
     const pts = series.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
     const areaPts = `${padL},${padT + plotH} ${pts} ${(padL + plotW).toFixed(1)},${padT + plotH}`;
     const fvY = fairVal !== null ? yAt(fairVal) : null;
+    const a1Y = a1 !== null ? yAt(a1) : null;
+    const a2Y = a2 !== null ? yAt(a2) : null;
+    const a3Y = a3 !== null ? yAt(a3) : null;
     const lineColor = chgPct >= 0 ? 'var(--accent-emerald, #10b981)' : 'var(--accent-rose, #f43f5e)';
+
+    const zoneBadge = a1 !== null
+      ? (latestPrice <= a3 ? '<span class="pill pill-emerald" style="font-size:10.5px;">🟢 已進入 A3 重壓區 (40%)</span>'
+        : latestPrice <= a2 ? '<span class="pill pill-emerald" style="font-size:10.5px;">🟢 已進入 A2 加碼區 (30%)</span>'
+          : latestPrice <= a1 ? '<span class="pill pill-emerald" style="font-size:10.5px;">🟢 已進入 A1 安全邊際首買區 (30%)</span>'
+            : `<span class="pill" style="font-size:10.5px;">距 A1 安全邊際還差 ${(((latestPrice - a1) / latestPrice) * 100).toFixed(1)}%</span>`)
+      : '';
 
     return `
       <div style="margin-top:12px; padding:10px 12px; border-radius:8px; background:var(--bg-subtle); border:1px solid var(--border-color);">
         <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; margin-bottom:6px;">
-          <strong style="font-size:12px;">📈 近期股價走勢圖（近 ${series.length} ${rawDaily.length >= 2 ? '個交易日' : '個月'}）</strong>
-          <div style="display:flex; gap:6px; align-items:center; font-size:11px;">
+          <strong style="font-size:12px;">📈 近期股價走勢 × 引擎 A 金字塔安全邊際（近 ${series.length} ${rawDaily.length >= 2 ? '個交易日' : '個月'}）</strong>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; font-size:11px;">
             <span class="pill ${chgPct >= 0 ? 'pill-emerald' : 'pill-rose'} font-mono">區間 ${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(1)}%</span>
             ${fairVal !== null ? `<span class="pill pill-blue font-mono">公允價 $${fmtNum(fairVal, 1)}</span>` : ''}
+            ${zoneBadge}
           </div>
         </div>
-        <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; max-height:190px; display:block;">
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%; height:auto; max-height:210px; display:block;">
           ${[0, 0.5, 1].map((t) => {
             const val = minV + spanV * t;
             const y = yAt(val);
@@ -1964,11 +1983,20 @@ export class GoodStockUI {
               <text x="${padL - 6}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="10">${Math.round(val)}</text>
             `;
           }).join('')}
+          ${a1Y !== null && a3Y !== null ? `
+            <rect x="${padL}" y="${a1Y.toFixed(1)}" width="${plotW}" height="${Math.max(2, a3Y - a1Y).toFixed(1)}" fill="rgba(16,185,129,0.11)" />
+            <line x1="${padL}" y1="${a1Y.toFixed(1)}" x2="${W - padR}" y2="${a1Y.toFixed(1)}" stroke="#10b981" stroke-width="1.2" stroke-dasharray="4,3" />
+            <text x="${padL + 4}" y="${(a1Y - 3).toFixed(1)}" fill="#10b981" font-size="9.5" font-weight="700">A1(30%) $${fmtNum(a1, 1)}</text>
+            <line x1="${padL}" y1="${a2Y.toFixed(1)}" x2="${W - padR}" y2="${a2Y.toFixed(1)}" stroke="#059669" stroke-width="1" stroke-dasharray="3,3" />
+            <text x="${padL + 4}" y="${(a2Y - 2.5).toFixed(1)}" fill="#059669" font-size="9">A2(30%) $${fmtNum(a2, 1)}</text>
+            <line x1="${padL}" y1="${a3Y.toFixed(1)}" x2="${W - padR}" y2="${a3Y.toFixed(1)}" stroke="#047857" stroke-width="1" stroke-dasharray="2,3" />
+            <text x="${padL + 4}" y="${(a3Y + 10).toFixed(1)}" fill="#047857" font-size="9">A3(40%) $${fmtNum(a3, 1)}</text>
+          ` : ''}
           ${fvY !== null ? `
             <line x1="${padL}" y1="${fvY.toFixed(1)}" x2="${W - padR}" y2="${fvY.toFixed(1)}" stroke="var(--accent-blue, #3b82f6)" stroke-width="1.5" stroke-dasharray="5,4" />
             <text x="${W - padR - 2}" y="${(fvY - 4).toFixed(1)}" text-anchor="end" fill="var(--accent-blue, #3b82f6)" font-size="10" font-weight="700">合理公允價 $${fmtNum(fairVal, 1)}</text>
           ` : ''}
-          <polygon points="${areaPts}" fill="${chgPct >= 0 ? 'rgba(16,185,129,0.10)' : 'rgba(244,63,94,0.10)'}" />
+          <polygon points="${areaPts}" fill="${chgPct >= 0 ? 'rgba(16,185,129,0.08)' : 'rgba(244,63,94,0.08)'}" />
           <polyline fill="none" stroke="${lineColor}" stroke-width="2.2" points="${pts}" />
           <circle cx="${xAt(series.length - 1).toFixed(1)}" cy="${yAt(latestPrice).toFixed(1)}" r="3.5" fill="${lineColor}" />
         </svg>
